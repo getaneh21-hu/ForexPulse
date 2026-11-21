@@ -1,0 +1,64 @@
+
+package com.getaneh.forexpulse.entity;
+
+import jakarta.persistence.*;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+import java.math.BigDecimal;
+import java.time.OffsetDateTime;
+
+@Entity
+@Table(name = "forecasts")
+@Getter
+@Setter
+@NoArgsConstructor
+public class Forecast {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @NotNull
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "instrument_id", nullable = false)
+    private Instrument instrument;
+
+    @NotBlank
+    @Column(nullable = false, length = 10)
+    private String timeframe;
+
+    @NotNull
+    @DecimalMin("0.00000001")
+    @Column(name = "predicted_price", nullable = false, precision = 20, scale = 8)
+    private BigDecimal predictedPrice;
+
+    @NotBlank
+    @Column(name = "predicted_direction", nullable = false, length = 10)
+    private String predictedDirection;
+
+    @DecimalMin("0.0000")
+    @DecimalMax("100.0000")
+    @Column(name = "confidence_score", precision = 7, scale = 4)
+    private BigDecimal confidenceScore;
+
+    @NotBlank
+    @Column(name = "model_name", nullable = false, length = 100)
+    private String modelName;
+
+    @Column(name = "model_version", length = 50)
+    private String modelVersion;
+
+    @NotNull
+    @Column(name = "generated_at", nullable = false)
+    private OffsetDateTime generatedAt;
+
+    @NotNull
+    @Column(name = "target_time", nullable = false)
+    private OffsetDateTime targetTime;
+}

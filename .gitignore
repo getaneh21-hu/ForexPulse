@@ -1,0 +1,26 @@
+
+# Build output
+/target/
+/build/
+/dist/
+/.nb-gradle/
+
+!**/src/main/**/build/
+!**/src/test/**/build/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# IDE settings
+.vscode/
+.idea/
+
+# Temporary logs
+*.log
+startup-error.txt
+
+# Operating system
+.DS_Store
+Thumbs.db

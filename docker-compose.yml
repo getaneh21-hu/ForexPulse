@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/compose-spec/compose-spec/master/schema/compose-spec.json
+# cSpell:ignore healthcheck pg_isready pgdata
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: forexpulse_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: forexpulse
+      POSTGRES_USER: forexpulse
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+    ports:
+      # Host port 5456 (5432, 5433, 5444 and 5455 are already taken by other containers)
+      - "5456:5432"
+    volumes:
+      - forexpulse_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U forexpulse -d forexpulse"]
+      interval: 6s
+      timeout: 6s
+      retries: 11
+
+volumes:
+  forexpulse_pgdata:
