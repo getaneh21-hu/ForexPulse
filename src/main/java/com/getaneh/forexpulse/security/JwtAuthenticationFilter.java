@@ -36,6 +36,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
 
         String authorizationHeader = request.getHeader("Authorization");
+        System.out.println("JWT FILTER: " + request.getRequestURI());
+System.out.println("AUTH HEADER PRESENT: "
+        + (authorizationHeader != null));
 
         if (authorizationHeader == null
                 || !authorizationHeader.startsWith("Bearer ")) {
@@ -71,9 +74,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                             .setAuthentication(authentication);
                 }
             }
+
         } catch (RuntimeException exception) {
-            SecurityContextHolder.clearContext();
-        }
+        System.err.println("JWT authentication failed: "
+            + exception.getMessage());
+
+    exception.printStackTrace();
+
+    SecurityContextHolder.clearContext();
+}
+
 
         filterChain.doFilter(request, response);
     }

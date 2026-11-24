@@ -1,6 +1,7 @@
 
 package com.getaneh.forexpulse.controller;
 
+import com.getaneh.forexpulse.dto.SentimentDataResponse;
 import com.getaneh.forexpulse.entity.SentimentData;
 import com.getaneh.forexpulse.service.SentimentService;
 import jakarta.validation.Valid;
@@ -22,30 +23,36 @@ public class SentimentController {
 
     // Get all sentiment records
     @GetMapping
-    public List<SentimentData> getAllSentimentData() {
+    public List<SentimentDataResponse> getAllSentimentData() {
         return sentimentService.getAllSentimentData();
     }
 
+    // Get sentiment using a query parameter
+@GetMapping("/instrument")
+public List<SentimentDataResponse> getSentimentByInstrumentQuery(
+        @RequestParam String symbol) {
+    return sentimentService.getSentimentByInstrument(symbol);
+}
     // Get sentiment by currency pair
     @GetMapping("/instrument/{symbol}")
-    public List<SentimentData> getSentimentByInstrument(
+    public List<SentimentDataResponse> getSentimentByInstrument(
             @PathVariable String symbol) {
         return sentimentService.getSentimentByInstrument(symbol);
     }
 
     // Get latest sentiment for a currency pair
     @GetMapping("/latest/{symbol}")
-    public SentimentData getLatestSentiment(
+    public SentimentDataResponse getLatestSentiment(
             @PathVariable String symbol) {
         return sentimentService.getLatestSentiment(symbol);
     }
 
     // Add a sentiment record
     @PostMapping
-    public ResponseEntity<SentimentData> createSentiment(
+    public ResponseEntity<SentimentDataResponse> createSentiment(
             @Valid @RequestBody SentimentData sentimentData) {
 
-        SentimentData created =
+        SentimentDataResponse created =
                 sentimentService.createSentiment(sentimentData);
 
         return ResponseEntity.status(HttpStatus.CREATED).body(created);

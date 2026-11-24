@@ -1,11 +1,13 @@
 
 package com.getaneh.forexpulse.service;
 
+import com.getaneh.forexpulse.dto.SentimentDataResponse;
 import com.getaneh.forexpulse.entity.Instrument;
 import com.getaneh.forexpulse.entity.SentimentData;
 import com.getaneh.forexpulse.repository.InstrumentRepository;
 import com.getaneh.forexpulse.repository.SentimentRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
@@ -23,40 +25,55 @@ public class SentimentService {
     }
 
     // Get all sentiment records
-    public List<SentimentData> getAllSentimentData() {
-        return sentimentRepository.findAll();
+    @Transactional(readOnly = true)
+    public List<SentimentDataResponse> getAllSentimentData() {
+        return sentimentRepository.findAll()
+                .stream()
+                .map(SentimentDataResponse::from)
+                .toList();
     }
 
     // Get sentiment records for a currency pair
-    public List<SentimentData> getSentimentByInstrument(String symbol) {
+    @Transactional(readOnly = true)
+    public List<SentimentDataResponse> getSentimentByInstrument(String symbol) {
         Instrument instrument = getInstrumentBySymbol(symbol);
 
         return sentimentRepository
-                .findByInstrumentOrderBySourceTimestampDesc(instrument);
+                .findByInstrumentOrderBySourceTimestampDesc(instrument)
+                .stream()
+                .map(SentimentDataResponse::from)
+                .toList();
     }
 
     // Get the latest sentiment record for a currency pair
-    public SentimentData getLatestSentiment(String symbol) {
+    @Transactional(readOnly = true)
+    public SentimentDataResponse getLatestSentiment(String symbol) {
         Instrument instrument = getInstrumentBySymbol(symbol);
 
-        return sentimentRepository
+        SentimentData sentimentData = sentimentRepository
                 .findFirstByInstrumentOrderBySourceTimestampDesc(instrument)
                 .orElseThrow(() ->
                         new RuntimeException(
                                 "No sentiment data found for instrument: " + symbol));
+
+        return SentimentDataResponse.from(sentimentData);
     }
 
     // Save sentiment data received from a provider
-    public SentimentData createSentiment(SentimentData sentimentData) {
+    @Transactional
+    public SentimentDataResponse createSentiment(SentimentData sentimentData) {
         if (sentimentData.getId() != null) {
             throw new IllegalArgumentException(
                     "New sentiment data must not contain an ID.");
         }
 
-        return sentimentRepository.save(sentimentData);
+        SentimentData saved = sentimentRepository.save(sentimentData);
+
+        return SentimentDataResponse.from(saved);
     }
 
     // Delete an incorrect sentiment record
+    @Transactional
     public void deleteSentiment(Long id) {
         SentimentData sentimentData = sentimentRepository.findById(id)
                 .orElseThrow(() ->

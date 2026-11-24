@@ -3,6 +3,7 @@ package com.getaneh.forexpulse.repository;
 
 import com.getaneh.forexpulse.entity.Instrument;
 import com.getaneh.forexpulse.entity.MarketPrice;
+import com.getaneh.forexpulse.entity.DataSource;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.time.OffsetDateTime;
@@ -21,6 +22,13 @@ public interface MarketPriceRepository
             Instrument instrument,
             String timeframe);
 
+            // Check whether a candle already exists for this provider
+boolean existsByInstrumentAndDataSourceAndTimeframeAndCandleTime(
+        Instrument instrument,
+        DataSource dataSource,
+        String timeframe,
+        OffsetDateTime candleTime);
+
     // Find prices within a date range, oldest first
     List<MarketPrice>
     findByInstrumentAndCandleTimeBetweenOrderByCandleTimeAsc(
@@ -28,3 +36,4 @@ public interface MarketPriceRepository
             OffsetDateTime from,
             OffsetDateTime to);
 }
+ 

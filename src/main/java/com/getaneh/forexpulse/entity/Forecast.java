@@ -42,6 +42,10 @@ public class Forecast {
     @Column(name = "predicted_direction", nullable = false, length = 10)
     private String predictedDirection;
 
+    @NotBlank
+    @Column(name = "signal", nullable = false, length = 10)
+    private String signal;
+
     @DecimalMin("0.0000")
     @DecimalMax("100.0000")
     @Column(name = "confidence_score", precision = 7, scale = 4)

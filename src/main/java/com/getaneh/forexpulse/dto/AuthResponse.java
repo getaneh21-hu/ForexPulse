@@ -7,12 +7,19 @@ public class AuthResponse {
     private String tokenType;
     private String username;
     private String email;
+    private String role;
 
-    public AuthResponse(String token, String username, String email) {
+    public AuthResponse(
+            String token,
+            String username,
+            String email,
+            String role) {
+
         this.token = token;
         this.tokenType = "Bearer";
         this.username = username;
         this.email = email;
+        this.role = role;
     }
 
     public String getToken() {
@@ -30,5 +37,8 @@ public class AuthResponse {
     public String getEmail() {
         return email;
     }
-}
 
+    public String getRole() {
+        return role;
+    }
+}

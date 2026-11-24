@@ -2,6 +2,7 @@
 package com.getaneh.forexpulse.controller;
 
 import com.getaneh.forexpulse.entity.Forecast;
+import com.getaneh.forexpulse.forecasting.ForecastingService;
 import com.getaneh.forexpulse.service.ForecastService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -14,25 +15,26 @@ import java.util.List;
 public class ForecastController {
 
     private final ForecastService forecastService;
+    private final ForecastingService forecastingService;
 
-    public ForecastController(ForecastService forecastService) {
+    public ForecastController(
+            ForecastService forecastService,
+            ForecastingService forecastingService) {
         this.forecastService = forecastService;
+        this.forecastingService = forecastingService;
     }
 
-    // Get all forecasts
     @GetMapping
     public List<Forecast> getAllForecasts() {
         return forecastService.getAllForecasts();
     }
 
-    // Get forecasts for a currency pair
     @GetMapping("/instrument/{symbol}")
     public List<Forecast> getForecastsByInstrument(
             @PathVariable String symbol) {
         return forecastService.getForecastsByInstrument(symbol);
     }
 
-    // Get latest forecast for a currency pair and timeframe
     @GetMapping("/latest/{symbol}")
     public Forecast getLatestForecast(
             @PathVariable String symbol,
@@ -40,24 +42,30 @@ public class ForecastController {
         return forecastService.getLatestForecast(symbol, timeframe);
     }
 
-    // Generate a new forecast using the forecasting engine
     @PostMapping("/generate")
     public ResponseEntity<Forecast> generateForecast(
             @RequestParam String symbol,
             @RequestParam(defaultValue = "1D") String timeframe) {
 
         Forecast forecast =
-                forecastService.generateForecast(symbol, timeframe);
+                forecastingService.generateForecast(symbol, timeframe);
 
         return ResponseEntity.status(HttpStatus.CREATED).body(forecast);
     }
 
-    // Delete an invalid forecast
+
+@GetMapping("/{id}")
+public Forecast getForecastById(@PathVariable Long id) {
+    return forecastService.getAllForecasts().stream()
+            .filter(forecast -> id.equals(forecast.getId()))
+            .findFirst()
+            .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
+                    HttpStatus.NOT_FOUND, "Forecast not found"));
+}
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteForecast(@PathVariable Long id) {
-
         forecastService.deleteForecast(id);
-
         return ResponseEntity.noContent().build();
     }
 }
+

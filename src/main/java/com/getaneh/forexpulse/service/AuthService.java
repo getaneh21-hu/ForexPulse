@@ -45,20 +45,24 @@ public class AuthService {
                     HttpStatus.FORBIDDEN, "Registration is disabled");
         }
 
-        if (userRepository.existsByUsername(request.getUsername())) {
+        String username = request.getUsername().trim();
+        String email = request.getEmail().trim().toLowerCase();
+
+        if (userRepository.existsByUsername(username)) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT, "Username is already taken");
         }
 
-        if (userRepository.existsByEmail(request.getEmail())) {
+        if (userRepository.existsByEmail(email)) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT, "Email is already registered");
         }
 
         User user = new User();
-        user.setUsername(request.getUsername().trim());
-        user.setEmail(request.getEmail().trim().toLowerCase());
+        user.setUsername(username);
+        user.setEmail(email);
         user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
+        user.setRole("USER");
 
         User savedUser = userRepository.save(user);
 
@@ -67,7 +71,8 @@ public class AuthService {
         return new AuthResponse(
                 token,
                 savedUser.getUsername(),
-                savedUser.getEmail());
+                savedUser.getEmail(),
+                savedUser.getRole());
     }
 
     public AuthResponse login(LoginRequest request) {
@@ -79,14 +84,15 @@ public class AuthService {
 
         User user = userRepository.findByUsername(request.getUsername())
                 .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.UNAUTHORIZED, "Invalid username or password"));
+                        HttpStatus.UNAUTHORIZED,
+                        "Invalid username or password"));
 
         String token = jwtService.generateToken(user.getUsername());
 
         return new AuthResponse(
                 token,
                 user.getUsername(),
-                user.getEmail());
+                user.getEmail(),
+                user.getRole());
     }
 }
-

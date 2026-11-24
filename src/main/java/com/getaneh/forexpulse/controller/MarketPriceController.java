@@ -2,6 +2,7 @@
 package com.getaneh.forexpulse.controller;
 
 import com.getaneh.forexpulse.entity.MarketPrice;
+import com.getaneh.forexpulse.service.MarketPriceIngestionService;
 import com.getaneh.forexpulse.service.MarketPriceService;
 import jakarta.validation.Valid;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -17,9 +18,14 @@ import java.util.List;
 public class MarketPriceController {
 
     private final MarketPriceService marketPriceService;
+    private final MarketPriceIngestionService marketPriceIngestionService;
 
-    public MarketPriceController(MarketPriceService marketPriceService) {
+    public MarketPriceController(
+            MarketPriceService marketPriceService,
+            MarketPriceIngestionService marketPriceIngestionService) {
+
         this.marketPriceService = marketPriceService;
+        this.marketPriceIngestionService = marketPriceIngestionService;
     }
 
     // Get all market prices
@@ -38,6 +44,7 @@ public class MarketPriceController {
     @GetMapping("/instrument/{symbol}")
     public List<MarketPrice> getPricesByInstrument(
             @PathVariable String symbol) {
+
         return marketPriceService.getPricesByInstrument(symbol);
     }
 
@@ -62,10 +69,29 @@ public class MarketPriceController {
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
             OffsetDateTime to) {
 
-        return marketPriceService.getPricesByDateRange(symbol, from, to);
+        return marketPriceService.getPricesByDateRange(
+                symbol, from, to);
     }
 
-    // Add a market price record
+   // Import historical 15-minute candles from SiftingIO
+@PostMapping("/ingest")
+public ResponseEntity<String> importHistoricalCandles(
+        @RequestParam String symbol,
+        @RequestParam String start,
+        @RequestParam String end) {
+
+    int importedCount =
+            marketPriceIngestionService.importHistoricalCandles(
+                    symbol, start, end);
+
+    return ResponseEntity.ok(
+            "Successfully imported " + importedCount
+                    + " new candles for " + symbol + ".");
+}
+
+
+
+    // Add a market price record manually
     @PostMapping
     public ResponseEntity<MarketPrice> createMarketPrice(
             @Valid @RequestBody MarketPrice marketPrice) {
@@ -78,7 +104,8 @@ public class MarketPriceController {
 
     // Delete a market price record
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> deleteMarketPrice(@PathVariable Long id) {
+    public ResponseEntity<Void> deleteMarketPrice(
+            @PathVariable Long id) {
 
         marketPriceService.deleteMarketPrice(id);
 

@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Locale;
 
 @Service
 public class MarketPriceService {
@@ -24,41 +25,58 @@ public class MarketPriceService {
         this.instrumentRepository = instrumentRepository;
     }
 
-    // Get all market prices
     public List<MarketPrice> getAllMarketPrices() {
         return marketPriceRepository.findAll();
     }
 
-    // Get a market price by ID
     public MarketPrice getMarketPriceById(Long id) {
         return marketPriceRepository.findById(id)
                 .orElseThrow(() ->
-                        new RuntimeException("Market price not found with ID: " + id));
+                        new RuntimeException(
+                                "Market price not found with ID: " + id));
     }
 
-    // Get market prices by currency pair
     public List<MarketPrice> getPricesByInstrument(String symbol) {
         Instrument instrument = getInstrumentBySymbol(symbol);
-        return marketPriceRepository.findByInstrumentOrderByCandleTimeDesc(instrument);
+        return marketPriceRepository
+                .findByInstrumentOrderByCandleTimeDesc(instrument);
     }
 
-    // Get market prices by currency pair and timeframe
+    // Get market prices and candles by currency pair and timeframe
+    @Transactional(readOnly = true)
     public List<MarketPrice> getPricesByInstrumentAndTimeframe(
             String symbol, String timeframe) {
 
-        Instrument instrument = getInstrumentBySymbol(symbol);
+        if (symbol == null || symbol.isBlank()) {
+            throw new IllegalArgumentException("Symbol is required.");
+        }
+
+        if (timeframe == null || timeframe.isBlank()) {
+            throw new IllegalArgumentException("Timeframe is required.");
+        }
+
+        String normalizedTimeframe =
+                timeframe.trim().toUpperCase(Locale.ROOT);
+
+        if (!List.of("15M", "4H", "1D", "1W")
+                .contains(normalizedTimeframe)) {
+            throw new IllegalArgumentException(
+                    "Timeframe must be 15M, 4H, 1D, or 1W.");
+        }
+
+        Instrument instrument = getInstrumentBySymbol(symbol.trim());
 
         return marketPriceRepository
                 .findByInstrumentAndTimeframeOrderByCandleTimeDesc(
-                        instrument, timeframe.toUpperCase());
+                        instrument, normalizedTimeframe);
     }
 
-    // Get market prices within a date range
     public List<MarketPrice> getPricesByDateRange(
             String symbol, OffsetDateTime from, OffsetDateTime to) {
 
         if (from == null || to == null || from.isAfter(to)) {
-            throw new IllegalArgumentException("Invalid market price date range.");
+            throw new IllegalArgumentException(
+                    "Invalid market price date range.");
         }
 
         Instrument instrument = getInstrumentBySymbol(symbol);
@@ -68,7 +86,6 @@ public class MarketPriceService {
                         instrument, from, to);
     }
 
-    // Save market price data received from a provider
     @Transactional
     public MarketPrice createMarketPrice(MarketPrice marketPrice) {
         if (marketPrice.getId() != null) {
@@ -79,16 +96,15 @@ public class MarketPriceService {
         return marketPriceRepository.save(marketPrice);
     }
 
-    // Delete an incorrect market price record
     public void deleteMarketPrice(Long id) {
         MarketPrice marketPrice = getMarketPriceById(id);
         marketPriceRepository.delete(marketPrice);
     }
 
-    // Find an instrument by its symbol
     private Instrument getInstrumentBySymbol(String symbol) {
         return instrumentRepository.findBySymbolIgnoreCase(symbol)
                 .orElseThrow(() ->
-                        new RuntimeException("Instrument not found: " + symbol));
+                        new RuntimeException(
+                                "Instrument not found: " + symbol));
     }
 }
