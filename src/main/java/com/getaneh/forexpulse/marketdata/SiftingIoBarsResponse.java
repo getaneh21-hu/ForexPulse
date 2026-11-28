@@ -10,7 +10,8 @@ public record SiftingIoBarsResponse(
     public record Meta(
             String as_of,
             String symbol,
-            String interval
+            String interval,
+            String next_cursor
     ) {
     }
 }

@@ -4,13 +4,18 @@ package com.getaneh.forexpulse.controller;
 import com.getaneh.forexpulse.entity.MarketPrice;
 import com.getaneh.forexpulse.service.MarketPriceIngestionService;
 import com.getaneh.forexpulse.service.MarketPriceService;
+import com.getaneh.forexpulse.service.TimeframeAggregationService;
+
 import jakarta.validation.Valid;
+
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 
 @RestController
@@ -19,28 +24,28 @@ public class MarketPriceController {
 
     private final MarketPriceService marketPriceService;
     private final MarketPriceIngestionService marketPriceIngestionService;
+    private final TimeframeAggregationService timeframeAggregationService;
 
     public MarketPriceController(
             MarketPriceService marketPriceService,
-            MarketPriceIngestionService marketPriceIngestionService) {
+            MarketPriceIngestionService marketPriceIngestionService,
+            TimeframeAggregationService timeframeAggregationService) {
 
         this.marketPriceService = marketPriceService;
         this.marketPriceIngestionService = marketPriceIngestionService;
+        this.timeframeAggregationService = timeframeAggregationService;
     }
 
-    // Get all market prices
     @GetMapping
     public List<MarketPrice> getAllMarketPrices() {
         return marketPriceService.getAllMarketPrices();
     }
 
-    // Get one market price by ID
     @GetMapping("/{id}")
     public MarketPrice getMarketPriceById(@PathVariable Long id) {
         return marketPriceService.getMarketPriceById(id);
     }
 
-    // Get prices for a currency pair
     @GetMapping("/instrument/{symbol}")
     public List<MarketPrice> getPricesByInstrument(
             @PathVariable String symbol) {
@@ -48,7 +53,6 @@ public class MarketPriceController {
         return marketPriceService.getPricesByInstrument(symbol);
     }
 
-    // Get prices by currency pair and timeframe
     @GetMapping("/instrument/{symbol}/timeframe/{timeframe}")
     public List<MarketPrice> getPricesByInstrumentAndTimeframe(
             @PathVariable String symbol,
@@ -58,7 +62,6 @@ public class MarketPriceController {
                 symbol, timeframe);
     }
 
-    // Get prices within a date range
     @GetMapping("/instrument/{symbol}/range")
     public List<MarketPrice> getPricesByDateRange(
             @PathVariable String symbol,
@@ -73,25 +76,61 @@ public class MarketPriceController {
                 symbol, from, to);
     }
 
-   // Import historical 15-minute candles from SiftingIO
-@PostMapping("/ingest")
-public ResponseEntity<String> importHistoricalCandles(
-        @RequestParam String symbol,
-        @RequestParam String start,
-        @RequestParam String end) {
+    @PostMapping("/ingest")
+    public ResponseEntity<String> importHistoricalCandles(
+            @RequestParam String symbol,
+            @RequestParam String start,
+            @RequestParam String end,
+            @RequestParam(defaultValue = "15M") String timeframe) {
 
-    int importedCount =
-            marketPriceIngestionService.importHistoricalCandles(
-                    symbol, start, end);
+        int importedCount =
+                marketPriceIngestionService.importHistoricalCandles(
+                        symbol, start, end, timeframe);
 
-    return ResponseEntity.ok(
-            "Successfully imported " + importedCount
-                    + " new candles for " + symbol + ".");
-}
+        return ResponseEntity.ok(
+                "Successfully imported " + importedCount
+                        + " new " + timeframe.toUpperCase()
+                        + " candles for " + symbol + ".");
+    }
 
+    // Generate 4H and 1D candles from existing 1H candles.
+    @PostMapping("/aggregate")
+    public ResponseEntity<String> aggregateTimeframes(
+            @RequestParam String symbol,
+            @RequestParam String start,
+            @RequestParam String end) {
 
+        LocalDate startDate = LocalDate.parse(start);
+        LocalDate endDate = LocalDate.parse(end);
 
-    // Add a market price record manually
+        if (startDate.isAfter(endDate)) {
+            throw new IllegalArgumentException(
+                    "Start date cannot be after end date.");
+        }
+
+        OffsetDateTime from =
+                startDate.atStartOfDay().atOffset(ZoneOffset.UTC);
+
+        OffsetDateTime to =
+                endDate.plusDays(1)
+                        .atStartOfDay()
+                        .atOffset(ZoneOffset.UTC)
+                        .minusNanos(1);
+
+        int fourHourCount =
+                timeframeAggregationService.aggregate(
+                        symbol, "4H", from, to);
+
+        int dailyCount =
+                timeframeAggregationService.aggregate(
+                        symbol, "1D", from, to);
+
+        return ResponseEntity.ok(
+                "Aggregation completed for " + symbol
+                        + ". New 4H candles: " + fourHourCount
+                        + ". New 1D candles: " + dailyCount + ".");
+    }
+
     @PostMapping
     public ResponseEntity<MarketPrice> createMarketPrice(
             @Valid @RequestBody MarketPrice marketPrice) {
@@ -102,7 +141,6 @@ public ResponseEntity<String> importHistoricalCandles(
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
-    // Delete a market price record
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteMarketPrice(
             @PathVariable Long id) {
