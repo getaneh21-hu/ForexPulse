@@ -34,9 +34,9 @@ public class TimeframeAggregationService {
             LoggerFactory.getLogger(TimeframeAggregationService.class);
 
     private static final String PROVIDER_KEY = "siftingio";
+    private static final String DERIVED_SOURCE_KEY = "forexpulse_derived";
     private static final String SOURCE_TIMEFRAME = "1H";
 
-    // Forex daily sessions begin at 5:00 PM New York time.
     private static final ZoneId DAILY_SESSION_ZONE =
             ZoneId.of("America/New_York");
 
@@ -93,10 +93,15 @@ public class TimeframeAggregationService {
                     "Instrument is not active: " + symbol);
         }
 
-        DataSource dataSource = dataSourceRepository
+        DataSource providerSource = dataSourceRepository
                 .findByProviderKey(PROVIDER_KEY)
                 .orElseThrow(() -> new IllegalStateException(
                         "SiftingIO data source is not registered."));
+
+        DataSource derivedSource = dataSourceRepository
+                .findByProviderKey(DERIVED_SOURCE_KEY)
+                .orElseThrow(() -> new IllegalStateException(
+                        "ForexPulse derived data source is not registered."));
 
         OffsetDateTime utcFrom =
                 from.withOffsetSameInstant(ZoneOffset.UTC);
@@ -104,12 +109,22 @@ public class TimeframeAggregationService {
         OffsetDateTime utcTo =
                 to.withOffsetSameInstant(ZoneOffset.UTC);
 
-        // Retrieve only hourly candles belonging to SiftingIO.
-        List<MarketPrice> hourlyCandles =
+        // Load original SiftingIO hourly candles first.
+        List<MarketPrice> providerCandles =
                 marketPriceRepository
                         .findByInstrumentAndDataSourceAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
                                 instrument,
-                                dataSource,
+                                providerSource,
+                                SOURCE_TIMEFRAME,
+                                utcFrom,
+                                utcTo);
+
+        // Load reconstructed hourly candles separately.
+        List<MarketPrice> derivedCandles =
+                marketPriceRepository
+                        .findByInstrumentAndDataSourceAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
+                                instrument,
+                                derivedSource,
                                 SOURCE_TIMEFRAME,
                                 utcFrom,
                                 utcTo);
@@ -117,24 +132,30 @@ public class TimeframeAggregationService {
         Map<OffsetDateTime, MarketPrice> hourlyByTime =
                 new HashMap<>();
 
-        for (MarketPrice candle : hourlyCandles) {
+        // Original provider data always has priority.
+        for (MarketPrice candle : providerCandles) {
+
+            validateHourlyCandle(candle);
 
             OffsetDateTime timestamp =
                     candle.getCandleTime()
                             .withOffsetSameInstant(ZoneOffset.UTC);
 
-            validateHourlyCandle(candle);
-
-            MarketPrice previous =
-                    hourlyByTime.put(timestamp, candle);
-
-            if (previous != null) {
-                throw new IllegalStateException(
-                        "Duplicate SiftingIO 1H candle at " + timestamp);
-            }
+            hourlyByTime.put(timestamp, candle);
         }
 
-        // Identify aggregation periods represented by source candles.
+        // Use reconstructed data only when original data is missing.
+        for (MarketPrice candle : derivedCandles) {
+
+            validateHourlyCandle(candle);
+
+            OffsetDateTime timestamp =
+                    candle.getCandleTime()
+                            .withOffsetSameInstant(ZoneOffset.UTC);
+
+            hourlyByTime.putIfAbsent(timestamp, candle);
+        }
+
         TreeSet<OffsetDateTime> bucketStarts = new TreeSet<>();
 
         for (OffsetDateTime timestamp : hourlyByTime.keySet()) {
@@ -143,7 +164,6 @@ public class TimeframeAggregationService {
 
             if ("4H".equals(timeframe)) {
 
-                // Keep 4H candles aligned to UTC four-hour boundaries.
                 int bucketHour = (timestamp.getHour() / 4) * 4;
 
                 bucketStart = timestamp.truncatedTo(ChronoUnit.DAYS)
@@ -151,7 +171,6 @@ public class TimeframeAggregationService {
 
             } else {
 
-                // Group 1H candles into 5:00 PM New York sessions.
                 bucketStart = getDailySessionStart(timestamp);
             }
 
@@ -174,14 +193,13 @@ public class TimeframeAggregationService {
                 bucketEnd = getDailySessionEnd(bucketStart);
             }
 
-            // Do not create unfinished 4H or 1D candles.
+            // Never create unfinished candles.
             if (bucketEnd.isAfter(now)) {
                 skippedCount++;
                 continue;
             }
 
-            MarketPrice first =
-                    hourlyByTime.get(bucketStart);
+            MarketPrice first = hourlyByTime.get(bucketStart);
 
             if (first == null) {
                 skippedCount++;
@@ -194,14 +212,11 @@ public class TimeframeAggregationService {
 
             boolean complete = true;
 
-            // New York sessions may contain 23, 24 or 25 hours
-            // when daylight saving time changes.
             OffsetDateTime expectedTime = bucketStart;
 
             while (expectedTime.isBefore(bucketEnd)) {
 
-                MarketPrice hourly =
-                        hourlyByTime.get(expectedTime);
+                MarketPrice hourly = hourlyByTime.get(expectedTime);
 
                 if (hourly == null) {
                     complete = false;
@@ -230,7 +245,7 @@ public class TimeframeAggregationService {
                     marketPriceRepository
                             .existsByInstrumentAndDataSourceAndTimeframeAndCandleTime(
                                     instrument,
-                                    dataSource,
+                                    derivedSource,
                                     timeframe,
                                     bucketStart);
 
@@ -242,7 +257,7 @@ public class TimeframeAggregationService {
             MarketPrice result = new MarketPrice();
 
             result.setInstrument(instrument);
-            result.setDataSource(dataSource);
+            result.setDataSource(derivedSource);
             result.setTimeframe(timeframe);
             result.setCandleTime(bucketStart);
 
@@ -251,9 +266,7 @@ public class TimeframeAggregationService {
             result.setLow(low);
             result.setClose(close);
 
-            // Provider volume semantics have not been verified.
             result.setVolume(null);
-
             result.setSourceTimestamp(bucketStart);
             result.setRetrievedAt(now);
 
@@ -263,11 +276,13 @@ public class TimeframeAggregationService {
         }
 
         log.info(
-                "Timeframe aggregation completed: symbol={}, timeframe={}, sourceProvider={}, sourceTimeframe={}, imported={}, skipped={}",
+                "Timeframe aggregation completed: symbol={}, timeframe={}, providerSource={}, derivedSource={}, providerHourlyCandles={}, derivedHourlyCandles={}, imported={}, skipped={}",
                 symbol,
                 timeframe,
                 PROVIDER_KEY,
-                SOURCE_TIMEFRAME,
+                DERIVED_SOURCE_KEY,
+                providerCandles.size(),
+                derivedCandles.size(),
                 importedCount,
                 skippedCount
         );
@@ -275,7 +290,6 @@ public class TimeframeAggregationService {
         return importedCount;
     }
 
-    // Return the UTC instant at which the 5:00 PM New York session begins.
     private OffsetDateTime getDailySessionStart(
             OffsetDateTime candleTime) {
 
@@ -294,7 +308,6 @@ public class TimeframeAggregationService {
                 .atOffset(ZoneOffset.UTC);
     }
 
-    // The next session begins at 5:00 PM on the following New York date.
     private OffsetDateTime getDailySessionEnd(
             OffsetDateTime sessionStartUtc) {
 

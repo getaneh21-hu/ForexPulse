@@ -6,12 +6,18 @@ import com.getaneh.forexpulse.entity.MarketPrice;
 import com.getaneh.forexpulse.exception.ResourceNotFoundException;
 import com.getaneh.forexpulse.repository.InstrumentRepository;
 import com.getaneh.forexpulse.repository.MarketPriceRepository;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.MathContext;
 import java.math.RoundingMode;
+import java.time.DayOfWeek;
+import java.time.Duration;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -20,10 +26,17 @@ import java.util.Set;
 public class TechnicalAnalysisService {
 
     private static final int PERIOD = 14;
+    private static final int MAX_CANDLES = 500;
     private static final MathContext MATH = MathContext.DECIMAL64;
 
+    private static final ZoneId MARKET_ZONE =
+            ZoneId.of("America/New_York");
+
+    private static final LocalTime DAILY_SESSION_START =
+            LocalTime.of(17, 0);
+
     private static final Set<String> SUPPORTED_TIMEFRAMES =
-            Set.of("15M", "4H", "1D", "1W");
+            Set.of("15M", "1H", "4H", "1D");
 
     private final InstrumentRepository instrumentRepository;
     private final MarketPriceRepository marketPriceRepository;
@@ -38,20 +51,24 @@ public class TechnicalAnalysisService {
     public AnalysisResult analyze(String symbol, String timeframe) {
 
         if (symbol == null || symbol.isBlank()) {
-            throw new IllegalArgumentException("Instrument symbol is required.");
+            throw new IllegalArgumentException(
+                    "Instrument symbol is required.");
         }
 
         if (timeframe == null || timeframe.isBlank()) {
-            throw new IllegalArgumentException("Timeframe is required.");
+            throw new IllegalArgumentException(
+                    "Timeframe is required.");
         }
 
-        String normalizedSymbol = symbol.trim().toUpperCase(Locale.ROOT);
+        String normalizedSymbol =
+                symbol.trim().toUpperCase(Locale.ROOT);
+
         String normalizedTimeframe =
                 timeframe.trim().toUpperCase(Locale.ROOT);
 
         if (!SUPPORTED_TIMEFRAMES.contains(normalizedTimeframe)) {
             throw new IllegalArgumentException(
-                    "Unsupported timeframe. Use 15M, 4H, 1D, or 1W.");
+                    "Unsupported timeframe. Use 15M, 1H, 4H, or 1D.");
         }
 
         Instrument instrument = instrumentRepository
@@ -59,13 +76,30 @@ public class TechnicalAnalysisService {
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Instrument not found: " + normalizedSymbol));
 
-        List<MarketPrice> candles = marketPriceRepository
-                .findByInstrumentAndTimeframeOrderByCandleTimeDesc(
-                        instrument, normalizedTimeframe);
+        OffsetDateTime completedBefore =
+                calculateCompletedBefore(normalizedTimeframe);
+
+        // Retrieve completed candles only.
+        List<MarketPrice> allCandles =
+                marketPriceRepository.findCompletedCandles(
+                        instrument,
+                        normalizedTimeframe,
+                        completedBefore,
+                        PageRequest.of(0, MAX_CANDLES)
+                );
+
+        // Exclude Saturday and Sunday from analysis inputs.
+        // Raw database records remain untouched.
+        List<MarketPrice> candles = allCandles.stream()
+                .filter(candle ->
+                        isForecastingDay(candle.getCandleTime()))
+                .toList();
 
         if (candles.size() < PERIOD + 1) {
             throw new IllegalArgumentException(
-                    "At least 15 historical candles are required for analysis.");
+                    "At least 15 completed weekday candles are required. "
+                            + "Available after filtering: "
+                            + candles.size());
         }
 
         BigDecimal latestClose = candles.get(0).getClose();
@@ -99,6 +133,56 @@ public class TechnicalAnalysisService {
         );
     }
 
+    private OffsetDateTime calculateCompletedBefore(String timeframe) {
+
+        ZonedDateTime nowNY =
+                OffsetDateTime.now().atZoneSameInstant(MARKET_ZONE);
+
+        if ("1D".equals(timeframe)) {
+
+            // Find the latest New York 5 PM session boundary.
+            ZonedDateTime latestSessionBoundary =
+                    nowNY.toLocalTime().compareTo(DAILY_SESSION_START) >= 0
+                            ? nowNY.toLocalDate()
+                                    .atTime(DAILY_SESSION_START)
+                                    .atZone(MARKET_ZONE)
+                            : nowNY.toLocalDate()
+                                    .minusDays(1)
+                                    .atTime(DAILY_SESSION_START)
+                                    .atZone(MARKET_ZONE);
+
+            // Previous session's opening time is the latest
+            // completed daily candle's opening time.
+            return latestSessionBoundary
+                    .minusDays(1)
+                    .toOffsetDateTime();
+        }
+
+        Duration duration = switch (timeframe) {
+            case "15M" -> Duration.ofMinutes(15);
+            case "1H" -> Duration.ofHours(1);
+            case "4H" -> Duration.ofHours(4);
+            default -> throw new IllegalArgumentException(
+                    "Unsupported timeframe: " + timeframe);
+        };
+
+        return OffsetDateTime.now().minus(duration);
+    }
+
+    private boolean isForecastingDay(OffsetDateTime candleTime) {
+
+        if (candleTime == null) {
+            return false;
+        }
+
+        DayOfWeek day = candleTime
+                .atZoneSameInstant(MARKET_ZONE)
+                .getDayOfWeek();
+
+        return day != DayOfWeek.SATURDAY
+                && day != DayOfWeek.SUNDAY;
+    }
+
     private BigDecimal calculateSma(List<MarketPrice> candles) {
 
         BigDecimal sum = BigDecimal.ZERO;
@@ -108,7 +192,9 @@ public class TechnicalAnalysisService {
         }
 
         return sum.divide(
-                BigDecimal.valueOf(PERIOD), 8, RoundingMode.HALF_UP);
+                BigDecimal.valueOf(PERIOD),
+                8,
+                RoundingMode.HALF_UP);
     }
 
     private BigDecimal calculateEma(List<MarketPrice> candles) {
@@ -116,10 +202,21 @@ public class TechnicalAnalysisService {
         BigDecimal multiplier = BigDecimal.valueOf(2)
                 .divide(BigDecimal.valueOf(PERIOD + 1), MATH);
 
-        BigDecimal ema = candles.get(candles.size() - 1).getClose();
+        // Initialize EMA with the oldest 14 closes.
+        BigDecimal sum = BigDecimal.ZERO;
 
-        // Process candles from oldest to newest.
-        for (int i = candles.size() - 2; i >= 0; i--) {
+        for (int i = candles.size() - PERIOD;
+             i < candles.size(); i++) {
+
+            sum = sum.add(candles.get(i).getClose());
+        }
+
+        BigDecimal ema = sum.divide(
+                BigDecimal.valueOf(PERIOD), MATH);
+
+        // Process remaining candles from oldest to newest.
+        for (int i = candles.size() - PERIOD - 1;
+             i >= 0; i--) {
 
             BigDecimal close = candles.get(i).getClose();
 
@@ -136,10 +233,15 @@ public class TechnicalAnalysisService {
         BigDecimal totalGain = BigDecimal.ZERO;
         BigDecimal totalLoss = BigDecimal.ZERO;
 
-        for (int i = 0; i < PERIOD; i++) {
+        int oldestIndex = candles.size() - 1;
 
-            BigDecimal change = candles.get(i).getClose()
-                    .subtract(candles.get(i + 1).getClose());
+        // Initialize average gain and loss using the oldest
+        // 14 price changes.
+        for (int i = oldestIndex;
+             i > oldestIndex - PERIOD; i--) {
+
+            BigDecimal change = candles.get(i - 1).getClose()
+                    .subtract(candles.get(i).getClose());
 
             if (change.signum() > 0) {
                 totalGain = totalGain.add(change);
@@ -148,11 +250,36 @@ public class TechnicalAnalysisService {
             }
         }
 
-        BigDecimal averageGain = totalGain.divide(
-                BigDecimal.valueOf(PERIOD), MATH);
+        BigDecimal periodValue = BigDecimal.valueOf(PERIOD);
 
-        BigDecimal averageLoss = totalLoss.divide(
-                BigDecimal.valueOf(PERIOD), MATH);
+        BigDecimal averageGain =
+                totalGain.divide(periodValue, MATH);
+
+        BigDecimal averageLoss =
+                totalLoss.divide(periodValue, MATH);
+
+        // Apply Wilder smoothing from oldest to newest.
+        for (int i = oldestIndex - PERIOD; i >= 1; i--) {
+
+            BigDecimal change = candles.get(i - 1).getClose()
+                    .subtract(candles.get(i).getClose());
+
+            BigDecimal gain = change.signum() > 0
+                    ? change : BigDecimal.ZERO;
+
+            BigDecimal loss = change.signum() < 0
+                    ? change.abs() : BigDecimal.ZERO;
+
+            averageGain = averageGain
+                    .multiply(BigDecimal.valueOf(PERIOD - 1), MATH)
+                    .add(gain, MATH)
+                    .divide(periodValue, MATH);
+
+            averageLoss = averageLoss
+                    .multiply(BigDecimal.valueOf(PERIOD - 1), MATH)
+                    .add(loss, MATH)
+                    .divide(periodValue, MATH);
+        }
 
         if (averageLoss.signum() == 0) {
             return averageGain.signum() == 0

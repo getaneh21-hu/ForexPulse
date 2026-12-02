@@ -58,10 +58,10 @@ public class MarketPriceService {
         String normalizedTimeframe =
                 timeframe.trim().toUpperCase(Locale.ROOT);
 
-        if (!List.of("15M", "4H", "1D", "1W")
+        if (!List.of("15M", "1H", "4H", "1D")
                 .contains(normalizedTimeframe)) {
             throw new IllegalArgumentException(
-                    "Timeframe must be 15M, 4H, 1D, or 1W.");
+                    "Timeframe must be 15M, 1H, 4H, or 1D.");
         }
 
         Instrument instrument = getInstrumentBySymbol(symbol.trim());

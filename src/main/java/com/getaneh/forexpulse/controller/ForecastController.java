@@ -3,6 +3,7 @@ package com.getaneh.forexpulse.controller;
 
 import com.getaneh.forexpulse.entity.Forecast;
 import com.getaneh.forexpulse.forecasting.ForecastingService;
+import com.getaneh.forexpulse.forecasting.MultiTimeframeForecastingService;
 import com.getaneh.forexpulse.service.ForecastService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -16,12 +17,15 @@ public class ForecastController {
 
     private final ForecastService forecastService;
     private final ForecastingService forecastingService;
+    private final MultiTimeframeForecastingService multiTimeframeForecastingService;
 
     public ForecastController(
             ForecastService forecastService,
-            ForecastingService forecastingService) {
+            ForecastingService forecastingService,
+            MultiTimeframeForecastingService multiTimeframeForecastingService) {
         this.forecastService = forecastService;
         this.forecastingService = forecastingService;
+        this.multiTimeframeForecastingService = multiTimeframeForecastingService;
     }
 
     @GetMapping
@@ -53,19 +57,25 @@ public class ForecastController {
         return ResponseEntity.status(HttpStatus.CREATED).body(forecast);
     }
 
+    @GetMapping("/multi-timeframe")
+    public MultiTimeframeForecastingService.MultiTimeframeResult
+    getMultiTimeframeAnalysis(@RequestParam String symbol) {
 
-@GetMapping("/{id}")
-public Forecast getForecastById(@PathVariable Long id) {
-    return forecastService.getAllForecasts().stream()
-            .filter(forecast -> id.equals(forecast.getId()))
-            .findFirst()
-            .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
-                    HttpStatus.NOT_FOUND, "Forecast not found"));
-}
+        return multiTimeframeForecastingService.analyze(symbol);
+    }
+
+    @GetMapping("/{id}")
+    public Forecast getForecastById(@PathVariable Long id) {
+        return forecastService.getAllForecasts().stream()
+                .filter(forecast -> id.equals(forecast.getId()))
+                .findFirst()
+                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Forecast not found"));
+    }
+
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteForecast(@PathVariable Long id) {
         forecastService.deleteForecast(id);
         return ResponseEntity.noContent().build();
     }
 }
-

@@ -2,7 +2,6 @@
 package com.getaneh.forexpulse.analysis;
 
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -18,12 +17,24 @@ public class AnalysisController {
         this.technicalAnalysisService = technicalAnalysisService;
     }
 
-    @GetMapping("/{symbol}")
+    @GetMapping
     public TechnicalAnalysisService.AnalysisResult analyze(
-            @PathVariable String symbol,
+            @RequestParam String symbol,
             @RequestParam(defaultValue = "4H") String timeframe) {
 
-        return technicalAnalysisService.analyze(symbol, timeframe);
+        String normalizedTimeframe =
+                timeframe.trim().toUpperCase();
+
+        if (!normalizedTimeframe.equals("15M")
+                && !normalizedTimeframe.equals("1H")
+                && !normalizedTimeframe.equals("4H")
+                && !normalizedTimeframe.equals("1D")) {
+
+            throw new IllegalArgumentException(
+                    "Supported analysis timeframes are 15M, 1H, 4H, and 1D.");
+        }
+
+        return technicalAnalysisService.analyze(
+                symbol, normalizedTimeframe);
     }
 }
-

@@ -1,6 +1,4 @@
 
-
-
 package com.getaneh.forexpulse.forecasting;
 
 import com.getaneh.forexpulse.analysis.TechnicalAnalysisService;
@@ -13,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.Locale;
 import java.util.Set;
@@ -21,7 +20,7 @@ import java.util.Set;
 public class ForecastingService {
 
     private static final Set<String> TIMEFRAMES =
-            Set.of("15M", "4H", "1D", "1W");
+            Set.of("15M", "1H", "4H", "1D");
 
     private final TechnicalAnalysisService analysisService;
     private final InstrumentRepository instrumentRepository;
@@ -53,7 +52,7 @@ public class ForecastingService {
 
         if (!TIMEFRAMES.contains(normalizedTimeframe)) {
             throw new IllegalArgumentException(
-                    "Timeframe must be 15M, 4H, 1D, or 1W.");
+                    "Timeframe must be 15M, 1H, 4H, or 1D.");
         }
 
         Instrument instrument = instrumentRepository
@@ -62,20 +61,19 @@ public class ForecastingService {
                         "Instrument not found: " + normalizedSymbol));
 
         TechnicalAnalysisService.AnalysisResult analysis =
-                analysisService.analyze(normalizedSymbol, normalizedTimeframe);
+                analysisService.analyze(
+                        normalizedSymbol, normalizedTimeframe);
 
         BigDecimal rsi = analysis.rsi14();
-        String direction = determineDirection(analysis.trend(), rsi);
+
+        String direction = determineDirection(
+                analysis.trend(), rsi);
 
         BigDecimal predictedPrice = calculatePredictedPrice(
                 analysis.latestClose(),
                 analysis.sma14(),
                 analysis.ema14(),
                 direction
-        );
-
-        BigDecimal confidence = calculateConfidence(
-                analysis.trend(), rsi, direction
         );
 
         OffsetDateTime generatedAt = OffsetDateTime.now();
@@ -85,29 +83,36 @@ public class ForecastingService {
         forecast.setTimeframe(normalizedTimeframe);
         forecast.setPredictedPrice(predictedPrice);
         forecast.setPredictedDirection(direction);
-        forecast.setConfidenceScore(confidence);
+
+        // No calibrated probability is available yet.
+        forecast.setConfidenceScore(null);
+
+        // Trading signals remain WAIT until probability is validated.
+        forecast.setSignal("WAIT");
+
         forecast.setModelName("ForexPulse Technical Analysis");
-        forecast.setModelVersion("1.0");
+        forecast.setModelVersion("1.1");
         forecast.setGeneratedAt(generatedAt);
-        forecast.setTargetTime(generatedAt.plus(
-                timeframeDuration(normalizedTimeframe)));
+        forecast.setTargetTime(
+                generatedAt.plus(timeframeDuration(normalizedTimeframe)));
 
         return forecastRepository.save(forecast);
     }
 
-    private String determineDirection(String trend, BigDecimal rsi) {
+    private String determineDirection(
+            String trend, BigDecimal rsi) {
 
         if ("BULLISH".equals(trend)
                 && rsi.compareTo(BigDecimal.valueOf(70)) < 0) {
-            return "BUY";
+            return "UP";
         }
 
         if ("BEARISH".equals(trend)
                 && rsi.compareTo(BigDecimal.valueOf(30)) > 0) {
-            return "SELL";
+            return "DOWN";
         }
 
-        return "WAIT";
+        return "NEUTRAL";
     }
 
     private BigDecimal calculatePredictedPrice(
@@ -116,54 +121,39 @@ public class ForecastingService {
             BigDecimal ema,
             String direction) {
 
-        if ("WAIT".equals(direction)) {
+        if ("NEUTRAL".equals(direction)) {
             return current.setScale(8, RoundingMode.HALF_UP);
         }
 
         BigDecimal average = sma.add(ema)
                 .divide(BigDecimal.valueOf(2), 8, RoundingMode.HALF_UP);
 
-        // Small, transparent projection toward the indicator average.
         BigDecimal adjustment = average.subtract(current)
+                .abs()
                 .multiply(new BigDecimal("0.10"));
 
-        return current.add(adjustment)
+        BigDecimal predicted;
+
+        if ("UP".equals(direction)) {
+            predicted = current.add(adjustment);
+        } else {
+            predicted = current.subtract(adjustment);
+        }
+
+        return predicted
                 .max(new BigDecimal("0.00000001"))
                 .setScale(8, RoundingMode.HALF_UP);
     }
 
-    private BigDecimal calculateConfidence(
-            String trend,
-            BigDecimal rsi,
-            String direction) {
-
-        if ("WAIT".equals(direction)) {
-            return new BigDecimal("50.0000");
-        }
-
-        BigDecimal confidence = new BigDecimal("60");
-
-        if (("BULLISH".equals(trend)
-                && rsi.compareTo(BigDecimal.valueOf(50)) > 0)
-                || ("BEARISH".equals(trend)
-                && rsi.compareTo(BigDecimal.valueOf(50)) < 0)) {
-            confidence = confidence.add(new BigDecimal("10"));
-        }
-
-        return confidence.min(new BigDecimal("85"))
-                .setScale(4, RoundingMode.HALF_UP);
-    }
-
-    private java.time.Duration timeframeDuration(String timeframe) {
+    private Duration timeframeDuration(String timeframe) {
 
         return switch (timeframe) {
-            case "15M" -> java.time.Duration.ofMinutes(15);
-            case "4H" -> java.time.Duration.ofHours(4);
-            case "1D" -> java.time.Duration.ofDays(1);
-            case "1W" -> java.time.Duration.ofDays(7);
+            case "15M" -> Duration.ofMinutes(15);
+            case "1H" -> Duration.ofHours(1);
+            case "4H" -> Duration.ofHours(4);
+            case "1D" -> Duration.ofDays(1);
             default -> throw new IllegalArgumentException(
                     "Unsupported timeframe.");
         };
     }
 }
-
