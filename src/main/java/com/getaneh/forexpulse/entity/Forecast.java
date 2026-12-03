@@ -65,4 +65,23 @@ public class Forecast {
     @NotNull
     @Column(name = "target_time", nullable = false)
     private OffsetDateTime targetTime;
+
+    // Forecast evaluation fields
+
+    @DecimalMin("0.00000001")
+    @Column(name = "reference_price", precision = 20, scale = 8)
+    private BigDecimal referencePrice;
+
+    @DecimalMin("0.00000001")
+    @Column(name = "actual_price", precision = 20, scale = 8)
+    private BigDecimal actualPrice;
+
+    @Column(name = "actual_direction", length = 10)
+    private String actualDirection;
+
+    @Column(name = "evaluation_result", length = 30)
+    private String evaluationResult;
+
+    @Column(name = "evaluated_at")
+    private OffsetDateTime evaluatedAt;
 }

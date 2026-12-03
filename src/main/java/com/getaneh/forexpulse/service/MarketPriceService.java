@@ -1,10 +1,11 @@
-
 package com.getaneh.forexpulse.service;
 
+import com.getaneh.forexpulse.dto.MarketPriceResponse;
 import com.getaneh.forexpulse.entity.Instrument;
 import com.getaneh.forexpulse.entity.MarketPrice;
 import com.getaneh.forexpulse.repository.InstrumentRepository;
 import com.getaneh.forexpulse.repository.MarketPriceRepository;
+
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,26 +26,39 @@ public class MarketPriceService {
         this.instrumentRepository = instrumentRepository;
     }
 
-    public List<MarketPrice> getAllMarketPrices() {
-        return marketPriceRepository.findAll();
+    @Transactional(readOnly = true)
+    public List<MarketPriceResponse> getAllMarketPriceResponses() {
+        return marketPriceRepository.findAll()
+                .stream()
+                .map(this::toResponse)
+                .toList();
     }
 
-    public MarketPrice getMarketPriceById(Long id) {
-        return marketPriceRepository.findById(id)
+    @Transactional(readOnly = true)
+    public MarketPriceResponse getMarketPriceResponseById(Long id) {
+        MarketPrice marketPrice = marketPriceRepository.findById(id)
                 .orElseThrow(() ->
                         new RuntimeException(
                                 "Market price not found with ID: " + id));
+
+        return toResponse(marketPrice);
     }
 
-    public List<MarketPrice> getPricesByInstrument(String symbol) {
-        Instrument instrument = getInstrumentBySymbol(symbol);
-        return marketPriceRepository
-                .findByInstrumentOrderByCandleTimeDesc(instrument);
-    }
-
-    // Get market prices and candles by currency pair and timeframe
     @Transactional(readOnly = true)
-    public List<MarketPrice> getPricesByInstrumentAndTimeframe(
+    public List<MarketPriceResponse> getMarketPriceResponsesByInstrument(
+            String symbol) {
+
+        Instrument instrument = getInstrumentBySymbol(symbol);
+
+        return marketPriceRepository
+                .findByInstrumentOrderByCandleTimeDesc(instrument)
+                .stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<MarketPriceResponse> getMarketPriceResponsesByInstrumentAndTimeframe(
             String symbol, String timeframe) {
 
         if (symbol == null || symbol.isBlank()) {
@@ -68,10 +82,14 @@ public class MarketPriceService {
 
         return marketPriceRepository
                 .findByInstrumentAndTimeframeOrderByCandleTimeDesc(
-                        instrument, normalizedTimeframe);
+                        instrument, normalizedTimeframe)
+                .stream()
+                .map(this::toResponse)
+                .toList();
     }
 
-    public List<MarketPrice> getPricesByDateRange(
+    @Transactional(readOnly = true)
+    public List<MarketPriceResponse> getMarketPriceResponsesByDateRange(
             String symbol, OffsetDateTime from, OffsetDateTime to) {
 
         if (from == null || to == null || from.isAfter(to)) {
@@ -83,22 +101,59 @@ public class MarketPriceService {
 
         return marketPriceRepository
                 .findByInstrumentAndCandleTimeBetweenOrderByCandleTimeAsc(
-                        instrument, from, to);
+                        instrument, from, to)
+                .stream()
+                .map(this::toResponse)
+                .toList();
     }
 
     @Transactional
-    public MarketPrice createMarketPrice(MarketPrice marketPrice) {
+    public MarketPriceResponse createMarketPriceResponse(
+            MarketPrice marketPrice) {
+
         if (marketPrice.getId() != null) {
             throw new IllegalArgumentException(
                     "A new market price must not contain an ID.");
         }
 
-        return marketPriceRepository.save(marketPrice);
+        MarketPrice saved = marketPriceRepository.save(marketPrice);
+
+        return toResponse(saved);
     }
 
+    @Transactional
     public void deleteMarketPrice(Long id) {
-        MarketPrice marketPrice = getMarketPriceById(id);
+        MarketPrice marketPrice = marketPriceRepository.findById(id)
+                .orElseThrow(() ->
+                        new RuntimeException(
+                                "Market price not found with ID: " + id));
+
         marketPriceRepository.delete(marketPrice);
+    }
+
+    private MarketPriceResponse toResponse(MarketPrice marketPrice) {
+
+        Instrument instrument = marketPrice.getInstrument();
+        var dataSource = marketPrice.getDataSource();
+
+        return new MarketPriceResponse(
+                marketPrice.getId(),
+                instrument.getId(),
+                instrument.getSymbol(),
+                instrument.getDisplayName(),
+                dataSource.getId(),
+                dataSource.getProviderKey(),
+                dataSource.getDisplayName(),
+                marketPrice.getTimeframe(),
+                marketPrice.getCandleTime(),
+                marketPrice.getOpen(),
+                marketPrice.getHigh(),
+                marketPrice.getLow(),
+                marketPrice.getClose(),
+                marketPrice.getVolume(),
+                marketPrice.getSourceTimestamp(),
+                marketPrice.getRetrievedAt()
+        );
     }
 
     private Instrument getInstrumentBySymbol(String symbol) {

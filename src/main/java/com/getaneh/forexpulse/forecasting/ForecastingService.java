@@ -2,6 +2,7 @@
 package com.getaneh.forexpulse.forecasting;
 
 import com.getaneh.forexpulse.analysis.TechnicalAnalysisService;
+import com.getaneh.forexpulse.dto.ForecastResponse;
 import com.getaneh.forexpulse.entity.Forecast;
 import com.getaneh.forexpulse.entity.Instrument;
 import com.getaneh.forexpulse.repository.ForecastRepository;
@@ -36,7 +37,8 @@ public class ForecastingService {
     }
 
     @Transactional
-    public Forecast generateForecast(String symbol, String timeframe) {
+    public ForecastResponse generateForecast(
+            String symbol, String timeframe) {
 
         if (symbol == null || symbol.isBlank()) {
             throw new IllegalArgumentException("Symbol is required.");
@@ -46,7 +48,9 @@ public class ForecastingService {
             throw new IllegalArgumentException("Timeframe is required.");
         }
 
-        String normalizedSymbol = symbol.trim().toUpperCase(Locale.ROOT);
+        String normalizedSymbol =
+                symbol.trim().toUpperCase(Locale.ROOT);
+
         String normalizedTimeframe =
                 timeframe.trim().toUpperCase(Locale.ROOT);
 
@@ -87,16 +91,19 @@ public class ForecastingService {
         // No calibrated probability is available yet.
         forecast.setConfidenceScore(null);
 
-        // Trading signals remain WAIT until probability is validated.
+        // Keep the signal WAIT until probability is validated.
         forecast.setSignal("WAIT");
 
         forecast.setModelName("ForexPulse Technical Analysis");
         forecast.setModelVersion("1.1");
         forecast.setGeneratedAt(generatedAt);
         forecast.setTargetTime(
-                generatedAt.plus(timeframeDuration(normalizedTimeframe)));
+                generatedAt.plus(
+                        timeframeDuration(normalizedTimeframe)));
 
-        return forecastRepository.save(forecast);
+        Forecast savedForecast = forecastRepository.save(forecast);
+
+        return ForecastResponse.from(savedForecast);
     }
 
     private String determineDirection(
@@ -126,7 +133,10 @@ public class ForecastingService {
         }
 
         BigDecimal average = sma.add(ema)
-                .divide(BigDecimal.valueOf(2), 8, RoundingMode.HALF_UP);
+                .divide(
+                        BigDecimal.valueOf(2),
+                        8,
+                        RoundingMode.HALF_UP);
 
         BigDecimal adjustment = average.subtract(current)
                 .abs()

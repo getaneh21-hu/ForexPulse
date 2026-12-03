@@ -1,6 +1,6 @@
-
 package com.getaneh.forexpulse.controller;
 
+import com.getaneh.forexpulse.dto.MarketPriceResponse;
 import com.getaneh.forexpulse.entity.MarketPrice;
 import com.getaneh.forexpulse.service.MarketPriceIngestionService;
 import com.getaneh.forexpulse.service.MarketPriceService;
@@ -37,33 +37,36 @@ public class MarketPriceController {
     }
 
     @GetMapping
-    public List<MarketPrice> getAllMarketPrices() {
-        return marketPriceService.getAllMarketPrices();
+    public List<MarketPriceResponse> getAllMarketPrices() {
+        return marketPriceService.getAllMarketPriceResponses();
     }
 
     @GetMapping("/{id}")
-    public MarketPrice getMarketPriceById(@PathVariable Long id) {
-        return marketPriceService.getMarketPriceById(id);
+    public MarketPriceResponse getMarketPriceById(
+            @PathVariable Long id) {
+        return marketPriceService.getMarketPriceResponseById(id);
     }
 
     @GetMapping("/instrument/{symbol}")
-    public List<MarketPrice> getPricesByInstrument(
+    public List<MarketPriceResponse> getPricesByInstrument(
             @PathVariable String symbol) {
 
-        return marketPriceService.getPricesByInstrument(symbol);
+        return marketPriceService
+                .getMarketPriceResponsesByInstrument(symbol);
     }
 
     @GetMapping("/instrument/{symbol}/timeframe/{timeframe}")
-    public List<MarketPrice> getPricesByInstrumentAndTimeframe(
+    public List<MarketPriceResponse> getPricesByInstrumentAndTimeframe(
             @PathVariable String symbol,
             @PathVariable String timeframe) {
 
-        return marketPriceService.getPricesByInstrumentAndTimeframe(
-                symbol, timeframe);
+        return marketPriceService
+                .getMarketPriceResponsesByInstrumentAndTimeframe(
+                        symbol, timeframe);
     }
 
     @GetMapping("/instrument/{symbol}/range")
-    public List<MarketPrice> getPricesByDateRange(
+    public List<MarketPriceResponse> getPricesByDateRange(
             @PathVariable String symbol,
             @RequestParam
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
@@ -72,8 +75,8 @@ public class MarketPriceController {
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
             OffsetDateTime to) {
 
-        return marketPriceService.getPricesByDateRange(
-                symbol, from, to);
+        return marketPriceService
+                .getMarketPriceResponsesByDateRange(symbol, from, to);
     }
 
     @PostMapping("/ingest")
@@ -93,7 +96,6 @@ public class MarketPriceController {
                         + " candles for " + symbol + ".");
     }
 
-    // Generate 4H and 1D candles from existing 1H candles.
     @PostMapping("/aggregate")
     public ResponseEntity<String> aggregateTimeframes(
             @RequestParam String symbol,
@@ -132,11 +134,11 @@ public class MarketPriceController {
     }
 
     @PostMapping
-    public ResponseEntity<MarketPrice> createMarketPrice(
+    public ResponseEntity<MarketPriceResponse> createMarketPrice(
             @Valid @RequestBody MarketPrice marketPrice) {
 
-        MarketPrice created =
-                marketPriceService.createMarketPrice(marketPrice);
+        MarketPriceResponse created =
+                marketPriceService.createMarketPriceResponse(marketPrice);
 
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }

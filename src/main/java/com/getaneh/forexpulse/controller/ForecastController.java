@@ -1,7 +1,6 @@
-
 package com.getaneh.forexpulse.controller;
 
-import com.getaneh.forexpulse.entity.Forecast;
+import com.getaneh.forexpulse.dto.ForecastResponse;
 import com.getaneh.forexpulse.forecasting.ForecastingService;
 import com.getaneh.forexpulse.forecasting.MultiTimeframeForecastingService;
 import com.getaneh.forexpulse.service.ForecastService;
@@ -29,29 +28,29 @@ public class ForecastController {
     }
 
     @GetMapping
-    public List<Forecast> getAllForecasts() {
+    public List<ForecastResponse> getAllForecasts() {
         return forecastService.getAllForecasts();
     }
 
     @GetMapping("/instrument/{symbol}")
-    public List<Forecast> getForecastsByInstrument(
+    public List<ForecastResponse> getForecastsByInstrument(
             @PathVariable String symbol) {
         return forecastService.getForecastsByInstrument(symbol);
     }
 
     @GetMapping("/latest/{symbol}")
-    public Forecast getLatestForecast(
+    public ForecastResponse getLatestForecast(
             @PathVariable String symbol,
             @RequestParam(defaultValue = "1D") String timeframe) {
         return forecastService.getLatestForecast(symbol, timeframe);
     }
 
     @PostMapping("/generate")
-    public ResponseEntity<Forecast> generateForecast(
+    public ResponseEntity<ForecastResponse> generateForecast(
             @RequestParam String symbol,
             @RequestParam(defaultValue = "1D") String timeframe) {
 
-        Forecast forecast =
+        ForecastResponse forecast =
                 forecastingService.generateForecast(symbol, timeframe);
 
         return ResponseEntity.status(HttpStatus.CREATED).body(forecast);
@@ -65,12 +64,8 @@ public class ForecastController {
     }
 
     @GetMapping("/{id}")
-    public Forecast getForecastById(@PathVariable Long id) {
-        return forecastService.getAllForecasts().stream()
-                .filter(forecast -> id.equals(forecast.getId()))
-                .findFirst()
-                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
-                        HttpStatus.NOT_FOUND, "Forecast not found"));
+    public ForecastResponse getForecastById(@PathVariable Long id) {
+        return forecastService.getForecastById(id);
     }
 
     @DeleteMapping("/{id}")

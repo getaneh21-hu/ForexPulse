@@ -29,6 +29,16 @@ public class SiftingIoLiveQuoteClient {
         this.apiKey = apiKey;
         this.objectMapper = new ObjectMapper();
 
+        // Temporary diagnostic: never print the actual API key.
+        System.out.println(
+                "SiftingIO API key loaded: "
+                        + (apiKey != null && !apiKey.isBlank())
+        );
+
+        System.out.println(
+                "SiftingIO base URL configured: " + baseUrl
+        );
+
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(15))
                 .build();
@@ -69,7 +79,9 @@ public class SiftingIoLiveQuoteClient {
                     "Unsupported asset class: " + assetClass);
         }
 
-        String url = baseUrl
+        String normalizedBaseUrl = baseUrl.replaceAll("/+$", "");
+
+        String url = normalizedBaseUrl
                 + "/v1/last/quote/"
                 + category
                 + "/"
@@ -117,8 +129,20 @@ public class SiftingIoLiveQuoteClient {
         } catch (IOException exception) {
 
             throw new IllegalStateException(
-                    "Could not retrieve SiftingIO live quote.",
+                    "Could not retrieve SiftingIO live quote. "
+                            + "Request URL: " + url,
                     exception);
+
+        } catch (RuntimeException exception) {
+
+            System.err.println(
+                    "SiftingIO request failed for "
+                            + normalizedSymbol
+                            + ". URL: " + url
+                            + ". Error: " + exception.getMessage()
+            );
+
+            throw exception;
         }
     }
 
