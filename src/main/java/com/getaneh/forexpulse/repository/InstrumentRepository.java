@@ -12,6 +12,9 @@ public interface InstrumentRepository
 
     List<Instrument> findByActiveTrue();
 
+    List<Instrument> findByActiveTrueAndSymbolIn(
+            List<String> symbols);
+
     Optional<Instrument> findBySymbolIgnoreCase(String symbol);
 
     boolean existsBySymbolIgnoreCase(String symbol);

@@ -16,9 +16,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.zip.GZIPInputStream;
 
@@ -50,6 +52,7 @@ public class SiftingIoMarketDataClient {
 
     public SiftingIoBarsResponse getHistoricalBars(
             String pair,
+            String assetClass,
             String start,
             String end,
             String interval) {
@@ -58,6 +61,35 @@ public class SiftingIoMarketDataClient {
             throw new IllegalStateException(
                     "SiftingIO API key is not configured.");
         }
+
+        if (pair == null || pair.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Instrument symbol is required.");
+        }
+
+        String normalizedAssetClass =
+                assetClass == null
+                        ? ""
+                        : assetClass.trim().toUpperCase(Locale.ROOT);
+
+        String providerPath;
+
+        switch (normalizedAssetClass) {
+            case "FOREX" ->
+                    providerPath = "/v1/hist/forex/";
+
+            case "METAL" ->
+                    providerPath = "/v1/hist/commodities/";
+
+            default -> throw new IllegalArgumentException(
+                    "Unsupported asset class for SiftingIO: "
+                            + normalizedAssetClass);
+        }
+
+        String normalizedPair =
+                pair.replace("/", "")
+                        .trim()
+                        .toUpperCase(Locale.ROOT);
 
         List<SiftingIoCandle> allCandles = new ArrayList<>();
         Set<String> usedCursors = new HashSet<>();
@@ -69,19 +101,73 @@ public class SiftingIoMarketDataClient {
 
         do {
             String url = buildUrl(
-                    pair, start, end, interval, cursor);
+                    providerPath,
+                    normalizedPair,
+                    start,
+                    end,
+                    interval,
+                    cursor
+            );
+
+            log.info(
+                    "SiftingIO historical request: assetClass={}, pair={}, interval={}, start={}, end={}, page={}",
+                    normalizedAssetClass,
+                    normalizedPair,
+                    interval,
+                    start,
+                    end,
+                    pageNumber + 1
+            );
 
             SiftingIoBarsResponse page = sendRequest(url);
 
-            if (page == null || page.data() == null
+            if (page == null
+                    || page.data() == null
                     || page.meta() == null) {
+
                 throw new IllegalStateException(
                         "SiftingIO returned an invalid historical response.");
             }
 
             pageNumber++;
 
+            String returnedInterval = page.meta().interval();
+
+            log.info(
+                    "SiftingIO response metadata: requestedInterval={}, returnedInterval={}, candleCount={}",
+                    interval,
+                    returnedInterval,
+                    page.data().size()
+            );
+
+            // Diagnostic: inspect raw SiftingIO Gold 15M candles.
+            if (normalizedAssetClass.equals("METAL")
+                    && normalizedPair.equals("XAUUSD")
+                    && interval.equalsIgnoreCase("15m")) {
+
+                page.data().stream()
+                        .filter(candle -> {
+                            Instant timestamp =
+                                    Instant.ofEpochMilli(candle.t());
+
+                            return !timestamp.isBefore(
+                                    Instant.parse(
+                                            "2026-12-04T20:00:00Z"));
+                        })
+                        .forEach(candle -> log.info(
+                                "RAW SIFTINGIO GOLD 15M: timestamp={}, open={}, high={}, low={}, close={}, volume={}",
+                                Instant.ofEpochSecond(candle.t()),
+                                candle.o(),
+                                candle.h(),
+                                candle.l(),
+                                candle.c(),
+                                candle.v()
+                        ));
+            }
+
+            // Add each page exactly once.
             allCandles.addAll(page.data());
+
             finalMeta = page.meta();
 
             cursor = page.meta().next_cursor();
@@ -90,8 +176,9 @@ public class SiftingIoMarketDataClient {
                     cursor != null && !cursor.isBlank();
 
             log.info(
-                    "SiftingIO historical page retrieved: pair={}, interval={}, page={}, candles={}, hasNextPage={}",
-                    pair,
+                    "SiftingIO historical page retrieved: assetClass={}, pair={}, interval={}, page={}, candles={}, hasNextPage={}",
+                    normalizedAssetClass,
+                    normalizedPair,
                     interval,
                     pageNumber,
                     page.data().size(),
@@ -111,8 +198,9 @@ public class SiftingIoMarketDataClient {
         }
 
         log.info(
-                "SiftingIO pagination completed: pair={}, interval={}, pages={}, totalCandles={}",
-                pair,
+                "SiftingIO pagination completed: assetClass={}, pair={}, interval={}, pages={}, totalCandles={}",
+                normalizedAssetClass,
+                normalizedPair,
                 interval,
                 pageNumber,
                 allCandles.size()
@@ -130,6 +218,7 @@ public class SiftingIoMarketDataClient {
     }
 
     private String buildUrl(
+            String providerPath,
             String pair,
             String start,
             String end,
@@ -138,7 +227,7 @@ public class SiftingIoMarketDataClient {
 
         StringBuilder url = new StringBuilder(
                 baseUrl
-                        + "/v1/hist/forex/"
+                        + providerPath
                         + encode(pair)
                         + "/bars?start="
                         + encode(start)
@@ -147,7 +236,8 @@ public class SiftingIoMarketDataClient {
                         + "&interval="
                         + encode(interval)
                         + "&limit="
-                        + PAGE_LIMIT);
+                        + PAGE_LIMIT
+        );
 
         if (cursor != null && !cursor.isBlank()) {
             url.append("&cursor=").append(encode(cursor));
@@ -169,7 +259,8 @@ public class SiftingIoMarketDataClient {
         try {
             HttpResponse<byte[]> response = httpClient.send(
                     request,
-                    HttpResponse.BodyHandlers.ofByteArray());
+                    HttpResponse.BodyHandlers.ofByteArray()
+            );
 
             byte[] responseBody = response.body();
 
@@ -186,34 +277,40 @@ public class SiftingIoMarketDataClient {
 
                 String errorBody = new String(
                         responseBody,
-                        StandardCharsets.UTF_8);
+                        StandardCharsets.UTF_8
+                );
 
                 throw new IllegalStateException(
                         "SiftingIO request failed. HTTP "
                                 + response.statusCode()
-                                + ": " + errorBody);
+                                + ": " + errorBody
+                );
             }
 
             return objectMapper.readValue(
                     responseBody,
-                    SiftingIoBarsResponse.class);
+                    SiftingIoBarsResponse.class
+            );
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
 
             throw new IllegalStateException(
-                    "SiftingIO request was interrupted.", e);
+                    "SiftingIO request was interrupted.", e
+            );
 
         } catch (IOException e) {
             throw new IllegalStateException(
-                    "Could not retrieve historical market data.", e);
+                    "Could not retrieve historical market data.", e
+            );
         }
     }
 
     private String encode(String value) {
         return URLEncoder.encode(
                 value,
-                StandardCharsets.UTF_8);
+                StandardCharsets.UTF_8
+        );
     }
 
     private byte[] decompress(byte[] compressed)

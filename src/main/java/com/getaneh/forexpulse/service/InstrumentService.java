@@ -27,6 +27,12 @@ public class InstrumentService {
         return instrumentRepository.findByActiveTrue();
     }
 
+    public List<Instrument> getFocusedInstruments() {
+        return instrumentRepository.findByActiveTrueAndSymbolIn(
+                List.of("XAU/USD", "GBP/USD")
+        );
+    }
+
     public Instrument getInstrumentById(Long id) {
         return instrumentRepository.findById(id)
                 .orElseThrow(() ->

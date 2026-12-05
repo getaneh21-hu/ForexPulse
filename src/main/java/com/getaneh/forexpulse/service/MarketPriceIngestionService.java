@@ -116,11 +116,12 @@ public class MarketPriceIngestionService {
                         .atStartOfDay()
                         .atOffset(ZoneOffset.UTC);
 
-        String providerEnd = requestedEndDate.toString();
+       String providerEnd = requestedEndExclusive.minusSeconds(1).toString();
 
         log.info(
-                "Requesting historical candles: symbol={}, timeframe={}, requestedStart={}, requestedEnd={}, providerEnd={}, interval={}",
+                "Requesting historical candles: symbol={}, assetClass={}, timeframe={}, requestedStart={}, requestedEnd={}, providerEnd={}, interval={}",
                 normalizedSymbol,
+                instrument.getAssetClass(),
                 timeframe,
                 start,
                 end,
@@ -128,12 +129,15 @@ public class MarketPriceIngestionService {
                 apiInterval
         );
 
+        // Route requests using the instrument's asset class.
         SiftingIoBarsResponse response =
                 marketDataClient.getHistoricalBars(
                         pair,
+                        instrument.getAssetClass(),
                         start,
                         providerEnd,
-                        apiInterval);
+                        apiInterval
+                );
 
         if (response == null || response.data() == null) {
             throw new IllegalStateException(

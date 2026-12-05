@@ -31,6 +31,11 @@ public class InstrumentController {
         return instrumentService.getAllInstruments();
     }
 
+    @GetMapping("/focused")
+    public List<Instrument> getFocusedInstruments() {
+        return instrumentService.getFocusedInstruments();
+    }
+
     @GetMapping("/{id}")
     public Instrument getInstrumentById(@PathVariable Long id) {
         return instrumentService.getInstrumentById(id);
