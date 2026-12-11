@@ -156,7 +156,7 @@ public class SiftingIoMarketDataClient {
                         })
                         .forEach(candle -> log.info(
                                 "RAW SIFTINGIO GOLD 15M: timestamp={}, open={}, high={}, low={}, close={}, volume={}",
-                                Instant.ofEpochSecond(candle.t()),
+                                Instant.ofEpochMilli(candle.t()),
                                 candle.o(),
                                 candle.h(),
                                 candle.l(),

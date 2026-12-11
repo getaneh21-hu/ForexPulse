@@ -2,6 +2,7 @@
 package com.getaneh.forexpulse.scheduler;
 
 import com.getaneh.forexpulse.entity.Instrument;
+import com.getaneh.forexpulse.forecasting.ForecastingService;
 import com.getaneh.forexpulse.repository.InstrumentRepository;
 import com.getaneh.forexpulse.service.MarketPriceIngestionService;
 import com.getaneh.forexpulse.service.TimeframeAggregationService;
@@ -21,21 +22,26 @@ public class MarketPriceScheduler {
     private static final Logger log =
             LoggerFactory.getLogger(MarketPriceScheduler.class);
 
+    private static final String TARGET_SYMBOL = "XAU/USD";
+
     private final InstrumentRepository instrumentRepository;
     private final MarketPriceIngestionService ingestionService;
     private final TimeframeAggregationService aggregationService;
+    private final ForecastingService forecastingService;
 
     public MarketPriceScheduler(
             InstrumentRepository instrumentRepository,
             MarketPriceIngestionService ingestionService,
-            TimeframeAggregationService aggregationService) {
+            TimeframeAggregationService aggregationService,
+            ForecastingService forecastingService) {
 
         this.instrumentRepository = instrumentRepository;
         this.ingestionService = ingestionService;
         this.aggregationService = aggregationService;
+        this.forecastingService = forecastingService;
     }
 
-    // Update 15M candles every 15 minutes.
+    // Update 15M candles and generate a 15M forecast every 15 minutes.
     @Scheduled(
             fixedDelayString = "${app.market-data.interval-ms:900000}"
     )
@@ -44,14 +50,20 @@ public class MarketPriceScheduler {
         LocalDate endDate = LocalDate.now(ZoneOffset.UTC);
         LocalDate startDate = endDate.minusDays(2);
 
-        log.info("Starting automatic 15M market-price updates.");
+        log.info("Starting automatic 15M market-price and forecast updates.");
 
         for (Instrument instrument :
                 instrumentRepository.findByActiveTrue()) {
 
+            String symbol = instrument.getSymbol();
+
+            if (!TARGET_SYMBOL.equalsIgnoreCase(symbol)) {
+                continue;
+            }
+
             try {
                 int imported = ingestionService.importHistoricalCandles(
-                        instrument.getSymbol(),
+                        symbol,
                         startDate.toString(),
                         endDate.toString(),
                         "15M"
@@ -59,26 +71,35 @@ public class MarketPriceScheduler {
 
                 log.info(
                         "15M update completed for {}. New candles: {}",
-                        instrument.getSymbol(),
+                        symbol,
                         imported
+                );
+
+                forecastingService.generateForecast(
+                        symbol,
+                        "15M"
+                );
+
+                log.info(
+                        "Automatic 15M forecast generated or already exists for {}.",
+                        symbol
                 );
 
             } catch (Exception exception) {
 
                 log.error(
-                        "15M update failed for {}",
-                        instrument.getSymbol(),
+                        "15M market-data update or forecast generation failed for {}",
+                        symbol,
                         exception
                 );
             }
         }
 
-        log.info("Automatic 15M market-price update completed.");
+        log.info("Automatic 15M market-price and forecast update completed.");
     }
 
-    // Update 1H candles once per hour.
-    // Fetch two days of hourly history to recover recent gaps
-    // and provide enough history for New York daily sessions.
+    // Update 1H candles, aggregate 4H and 1D,
+    // then generate forecasts every hour.
     @Scheduled(
             fixedDelayString = "${app.market-data.hourly-interval-ms:3600000}",
             initialDelayString = "${app.market-data.hourly-initial-delay-ms:60000}"
@@ -86,8 +107,6 @@ public class MarketPriceScheduler {
     public void updateHourlyMarketPrices() {
 
         LocalDate endDate = LocalDate.now(ZoneOffset.UTC);
-
-        // Fetch an additional day of history.
         LocalDate startDate = endDate.minusDays(2);
 
         OffsetDateTime from =
@@ -100,12 +119,16 @@ public class MarketPriceScheduler {
                         .atOffset(ZoneOffset.UTC)
                         .minusNanos(1);
 
-        log.info("Starting automatic 1H, 4H and 1D updates.");
+        log.info("Starting automatic 1H, 4H, 1D market-data and forecast updates.");
 
         for (Instrument instrument :
                 instrumentRepository.findByActiveTrue()) {
 
             String symbol = instrument.getSymbol();
+
+            if (!TARGET_SYMBOL.equalsIgnoreCase(symbol)) {
+                continue;
+            }
 
             try {
                 int importedHourly =
@@ -122,6 +145,17 @@ public class MarketPriceScheduler {
                         importedHourly
                 );
 
+                // Generate 1H only after successful hourly ingestion.
+                forecastingService.generateForecast(
+                        symbol,
+                        "1H"
+                );
+
+                log.info(
+                        "Automatic 1H forecast generated or already exists for {}.",
+                        symbol
+                );
+
                 int importedFourHour =
                         aggregationService.aggregate(
                                 symbol,
@@ -129,6 +163,23 @@ public class MarketPriceScheduler {
                                 from,
                                 to
                         );
+
+                log.info(
+                        "4H aggregation completed for {}. New candles: {}",
+                        symbol,
+                        importedFourHour
+                );
+
+                // Generate 4H only after successful aggregation.
+                forecastingService.generateForecast(
+                        symbol,
+                        "4H"
+                );
+
+                log.info(
+                        "Automatic 4H forecast generated or already exists for {}.",
+                        symbol
+                );
 
                 int importedDaily =
                         aggregationService.aggregate(
@@ -139,22 +190,32 @@ public class MarketPriceScheduler {
                         );
 
                 log.info(
-                        "Aggregation completed for {}. New 4H candles: {}, new 1D candles: {}",
+                        "1D aggregation completed for {}. New candles: {}",
                         symbol,
-                        importedFourHour,
                         importedDaily
+                );
+
+                // Generate 1D only after successful aggregation.
+                forecastingService.generateForecast(
+                        symbol,
+                        "1D"
+                );
+
+                log.info(
+                        "Automatic 1D forecast generated or already exists for {}.",
+                        symbol
                 );
 
             } catch (Exception exception) {
 
                 log.error(
-                        "Hourly update or aggregation failed for {}",
+                        "Hourly market-data update or forecast generation failed for {}",
                         symbol,
                         exception
                 );
             }
         }
 
-        log.info("Automatic 1H, 4H and 1D updates completed.");
+        log.info("Automatic hourly market-data and forecast update completed.");
     }
 }

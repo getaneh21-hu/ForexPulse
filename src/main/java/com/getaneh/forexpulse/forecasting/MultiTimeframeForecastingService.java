@@ -2,39 +2,30 @@
 package com.getaneh.forexpulse.forecasting;
 
 import com.getaneh.forexpulse.analysis.TechnicalAnalysisService;
-import com.getaneh.forexpulse.entity.Instrument;
-import com.getaneh.forexpulse.entity.SentimentData;
 import com.getaneh.forexpulse.repository.InstrumentRepository;
-import com.getaneh.forexpulse.repository.SentimentRepository;
+
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.time.Duration;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
+import java.util.Locale;
 
 @Service
 @Transactional(readOnly = true)
 public class MultiTimeframeForecastingService {
 
-    private static final BigDecimal REQUIRED_SENTIMENT =
+    private static final BigDecimal REQUIRED_PROBABILITY =
             new BigDecimal("75.00");
-
-    private static final int DEFAULT_STALE_SECONDS = 1800;
 
     private final TechnicalAnalysisService analysisService;
     private final InstrumentRepository instrumentRepository;
-    private final SentimentRepository sentimentRepository;
 
     public MultiTimeframeForecastingService(
             TechnicalAnalysisService analysisService,
-            InstrumentRepository instrumentRepository,
-            SentimentRepository sentimentRepository) {
+            InstrumentRepository instrumentRepository) {
 
         this.analysisService = analysisService;
         this.instrumentRepository = instrumentRepository;
-        this.sentimentRepository = sentimentRepository;
     }
 
     public MultiTimeframeResult analyze(String symbol) {
@@ -44,32 +35,14 @@ public class MultiTimeframeForecastingService {
                     "Instrument symbol is required.");
         }
 
-        String normalizedSymbol = symbol.trim().toUpperCase();
+        String normalizedSymbol =
+                symbol.trim().toUpperCase(Locale.ROOT);
 
-        Instrument instrument = instrumentRepository
-                .findBySymbolIgnoreCase(normalizedSymbol)
+        instrumentRepository.findBySymbolIgnoreCase(normalizedSymbol)
                 .orElseThrow(() -> new IllegalArgumentException(
                         "Instrument not found: " + normalizedSymbol));
 
-        SentimentData sentiment = sentimentRepository
-                .findFirstByInstrumentOrderBySourceTimestampDesc(instrument)
-                .orElse(null);
-
-        boolean sentimentUsable = isSentimentUsable(sentiment);
-
-        BigDecimal longPercentage = sentimentUsable
-                ? sentiment.getLongPercentage() : null;
-
-        BigDecimal shortPercentage = sentimentUsable
-                ? sentiment.getShortPercentage() : null;
-
-        String provider = sentimentUsable
-                ? sentiment.getDataSource().getDisplayName() : null;
-
-        OffsetDateTime sentimentTimestamp = sentimentUsable
-                ? sentiment.getSourceTimestamp() : null;
-
-        // Short-term strategy: 15M + 4H
+        // SHORT_TERM: 15M + 4H
         var analysis15M =
                 analysisService.analyze(normalizedSymbol, "15M");
 
@@ -81,12 +54,10 @@ public class MultiTimeframeForecastingService {
                 "15M",
                 analysis15M.trend(),
                 "4H",
-                analysis4H.trend(),
-                longPercentage,
-                shortPercentage
+                analysis4H.trend()
         );
 
-        // Longer-term strategy: 1H + 1D
+        // LONG_TERM: 1H + 1D
         var analysis1H =
                 analysisService.analyze(normalizedSymbol, "1H");
 
@@ -98,71 +69,33 @@ public class MultiTimeframeForecastingService {
                 "1H",
                 analysis1H.trend(),
                 "1D",
-                analysis1D.trend(),
-                longPercentage,
-                shortPercentage
+                analysis1D.trend()
         );
 
         String reason;
 
-        if (!sentimentUsable) {
-            reason = "WAIT: Sentiment is missing, disabled, or stale.";
-        } else if ("WAIT".equals(shortTerm.signal())
-                && "WAIT".equals(longTerm.signal())) {
-            reason = "WAIT: No strategy has both timeframe agreement "
-                    + "and at least 75% directional sentiment.";
+        if (!shortTerm.agreement() && !longTerm.agreement()) {
+
+            reason = "Both strategies have conflicting or neutral "
+                    + "timeframe directions.";
+
+        } else if (shortTerm.agreement() || longTerm.agreement()) {
+
+            reason = "Timeframe direction agreement found. "
+                    + "Validated probability is not yet available, "
+                    + "so the trading signal remains WAIT.";
+
         } else {
-            reason = "Directional sentiment threshold and timeframe "
-                    + "agreement satisfied.";
+
+            reason = "WAIT: No validated probability is available.";
         }
 
         return new MultiTimeframeResult(
                 normalizedSymbol,
                 shortTerm,
                 longTerm,
-                longPercentage,
-                shortPercentage,
-                provider,
-                sentimentTimestamp,
-                sentimentUsable,
                 reason
         );
-    }
-
-    private boolean isSentimentUsable(SentimentData sentiment) {
-
-        if (sentiment == null
-                || sentiment.getDataSource() == null
-                || !Boolean.TRUE.equals(
-                        sentiment.getDataSource().getEnabled())
-                || sentiment.getLongPercentage() == null
-                || sentiment.getShortPercentage() == null
-                || sentiment.getSourceTimestamp() == null
-                || sentiment.getRetrievedAt() == null) {
-            return false;
-        }
-
-        int staleSeconds = sentiment.getDataSource()
-                .getStaleAfterSeconds() == null
-                ? DEFAULT_STALE_SECONDS
-                : sentiment.getDataSource().getStaleAfterSeconds();
-
-        if (staleSeconds <= 0) {
-            return false;
-        }
-
-        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
-
-        long sourceAge = Duration.between(
-                sentiment.getSourceTimestamp(), now).getSeconds();
-
-        long retrievalAge = Duration.between(
-                sentiment.getRetrievedAt(), now).getSeconds();
-
-        return sourceAge <= staleSeconds
-                && retrievalAge <= staleSeconds
-                && sourceAge >= 0
-                && retrievalAge >= 0;
     }
 
     private StrategyResult evaluatePair(
@@ -170,12 +103,13 @@ public class MultiTimeframeForecastingService {
             String firstTimeframe,
             String firstTrend,
             String secondTimeframe,
-            String secondTrend,
-            BigDecimal longPercentage,
-            BigDecimal shortPercentage) {
+            String secondTrend) {
 
-        String firstDirection = normalizeDirection(firstTrend);
-        String secondDirection = normalizeDirection(secondTrend);
+        String firstDirection =
+                normalizeDirection(firstTrend);
+
+        String secondDirection =
+                normalizeDirection(secondTrend);
 
         boolean agreement =
                 firstDirection.equals(secondDirection)
@@ -185,10 +119,13 @@ public class MultiTimeframeForecastingService {
                 ? firstDirection
                 : "NEUTRAL";
 
+        // Probability is intentionally unavailable until validated.
+        BigDecimal probability = null;
+
         String signal = determineSignal(
                 direction,
-                longPercentage,
-                shortPercentage
+                agreement,
+                probability
         );
 
         return new StrategyResult(
@@ -199,7 +136,7 @@ public class MultiTimeframeForecastingService {
                 secondDirection,
                 agreement,
                 direction,
-                null,
+                probability,
                 signal
         );
     }
@@ -219,20 +156,22 @@ public class MultiTimeframeForecastingService {
 
     private String determineSignal(
             String direction,
-            BigDecimal longPercentage,
-            BigDecimal shortPercentage) {
+            boolean agreement,
+            BigDecimal probability) {
 
-        if (longPercentage == null || shortPercentage == null) {
+        if (!agreement || direction == null || probability == null) {
             return "WAIT";
         }
 
-        if ("UP".equals(direction)
-                && longPercentage.compareTo(REQUIRED_SENTIMENT) >= 0) {
+        if (probability.compareTo(REQUIRED_PROBABILITY) < 0) {
+            return "WAIT";
+        }
+
+        if ("UP".equals(direction)) {
             return "BUY";
         }
 
-        if ("DOWN".equals(direction)
-                && shortPercentage.compareTo(REQUIRED_SENTIMENT) >= 0) {
+        if ("DOWN".equals(direction)) {
             return "SELL";
         }
 
@@ -255,11 +194,6 @@ public class MultiTimeframeForecastingService {
             String symbol,
             StrategyResult shortTerm,
             StrategyResult longTerm,
-            BigDecimal longPercentage,
-            BigDecimal shortPercentage,
-            String sentimentProvider,
-            OffsetDateTime sentimentTimestamp,
-            boolean sentimentUsable,
             String reason
     ) {}
 }

@@ -10,11 +10,17 @@ import com.getaneh.forexpulse.sentiment.MockSentimentProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 @Component
+@ConditionalOnProperty(
+        name = "app.sentiment.enabled",
+        havingValue = "true",
+        matchIfMissing = false
+)
 public class SentimentScheduler {
 
     private static final Logger log =
