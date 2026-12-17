@@ -1,10 +1,13 @@
 
 package com.getaneh.forexpulse.analysis;
 
+import com.getaneh.forexpulse.dto.MultiTimeframeForecastResponse;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Locale;
 
 @RestController
 @RequestMapping("/api/analysis")
@@ -18,8 +21,7 @@ public class AnalysisController {
     }
 
     /**
-     * Main market analysis endpoint.
-     * Uses price action only.
+     * Detailed price-action analysis endpoint.
      */
     @GetMapping
     public ForexPulseForecastingEngine.TimeframeForecast analyze(
@@ -33,29 +35,17 @@ public class AnalysisController {
     }
 
     /**
-     * Explicit price-action analysis endpoint.
-     */
-    @GetMapping("/price-action")
-    public ForexPulseForecastingEngine.TimeframeForecast analyzePriceAction(
-            @RequestParam String symbol,
-            @RequestParam(defaultValue = "4H") String timeframe) {
-
-        return forecastingEngine.analyzeTimeframe(
-                symbol,
-                normalizeTimeframe(timeframe)
-        );
-    }
-
-    /**
-     * Multi-timeframe analysis:
+     * Compact multi-timeframe forecast.
      * SHORT_TERM = 15M + 4H
      * LONG_TERM  = 1H + 1D
      */
     @GetMapping("/forecast")
-    public ForexPulseForecastingEngine.MultiTimeframeForecast forecast(
+    public MultiTimeframeForecastResponse forecast(
             @RequestParam String symbol) {
 
-        return forecastingEngine.analyze(symbol);
+        return MultiTimeframeForecastResponse.from(
+                forecastingEngine.analyze(symbol)
+        );
     }
 
     private String normalizeTimeframe(String timeframe) {
@@ -66,7 +56,7 @@ public class AnalysisController {
             );
         }
 
-        String normalized = timeframe.trim().toUpperCase();
+        String normalized = timeframe.trim().toUpperCase(Locale.ROOT);
 
         if (!normalized.equals("15M")
                 && !normalized.equals("1H")

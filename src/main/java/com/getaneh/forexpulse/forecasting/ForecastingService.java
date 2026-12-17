@@ -30,6 +30,9 @@ public class ForecastingService {
     private static final Set<String> TIMEFRAMES =
             Set.of("15M", "1H", "4H", "1D");
 
+    private static final Set<String> DIRECTIONS =
+            Set.of("UP", "DOWN", "NEUTRAL");
+
     private static final ZoneId NEW_YORK_ZONE =
             ZoneId.of("America/New_York");
 
@@ -141,6 +144,11 @@ public class ForecastingService {
         BigDecimal currentPrice =
                 analysis.marketTrend().latestClose();
 
+        if (currentPrice.signum() <= 0) {
+            throw new IllegalStateException(
+                    "Market analysis returned an invalid reference price.");
+        }
+
         String direction = analysis.predictedDirection();
 
         if (direction == null || direction.isBlank()) {
@@ -149,13 +157,13 @@ public class ForecastingService {
 
         direction = direction.trim().toUpperCase(Locale.ROOT);
 
-        if (!Set.of("UP", "DOWN", "NEUTRAL").contains(direction)) {
+        if (!DIRECTIONS.contains(direction)) {
             direction = "NEUTRAL";
         }
 
-        // No validated price-target model exists yet.
-        // Keep predictedPrice equal to the reference price.
-        BigDecimal predictedPrice = currentPrice;
+        // A directional bias is not a validated price target.
+        // Keep predictedPrice null until a target model is validated.
+        BigDecimal predictedPrice = null;
 
         OffsetDateTime targetTime =
                 calculateTargetTime(
@@ -178,7 +186,7 @@ public class ForecastingService {
         forecast.setSignal("WAIT");
 
         forecast.setModelName("ForexPulse Price Action");
-        forecast.setModelVersion("2.0");
+        forecast.setModelVersion("2.1");
 
         forecast.setGeneratedAt(generatedAt);
         forecast.setTargetTime(targetTime);

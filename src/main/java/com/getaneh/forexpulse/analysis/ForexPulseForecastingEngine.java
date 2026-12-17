@@ -6,6 +6,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -15,6 +17,8 @@ public class ForexPulseForecastingEngine {
 
     private static final Set<String> SUPPORTED_TIMEFRAMES =
             Set.of("15M", "1H", "4H", "1D");
+
+    private static final int MINIMUM_CONFIRMED_EVIDENCE = 2;
 
     private final MarketTrendService marketTrendService;
     private final SupportResistanceService supportResistanceService;
@@ -46,7 +50,7 @@ public class ForexPulseForecastingEngine {
      * SHORT_TERM = 15M + 4H
      * LONG_TERM  = 1H + 1D
      *
-     * Both strategies operate independently.
+     * Strategy 2 independently determines direction.
      */
     public MultiTimeframeForecast analyze(String symbol) {
 
@@ -85,10 +89,17 @@ public class ForexPulseForecastingEngine {
     }
 
     /**
-     * Performs price-action analysis for one timeframe.
+     * Performs one complete analysis per timeframe.
      *
-     * Creates exactly one MarketAnalysisContext.
-     * All analysis services reuse that same context.
+     * Strategy 2 uses:
+     * - Liquidity
+     * - Fakeout
+     * - Pullback
+     * - Flip
+     * - Shift
+     * - Support and resistance as key-level context.
+     *
+     * Strategy 1 is informational only.
      */
     public TimeframeForecast analyzeTimeframe(
             String symbol,
@@ -97,40 +108,72 @@ public class ForexPulseForecastingEngine {
         String normalizedSymbol = normalizeSymbol(symbol);
         String normalizedTimeframe = normalizeTimeframe(timeframe);
 
-        // One authoritative market analysis and candle retrieval.
         MarketTrendService.MarketAnalysisContext context =
                 marketTrendService.analyzeContext(
                         normalizedSymbol,
                         normalizedTimeframe
                 );
 
-        // Reuse the same context in every analysis service.
+        if (context == null || context.trend() == null) {
+            throw new IllegalStateException(
+                    "Market analysis could not produce a trend for "
+                            + normalizedSymbol + " " + normalizedTimeframe
+            );
+        }
+
         MarketTrendService.TrendResult trend = context.trend();
 
         SupportResistanceService.SupportResistanceResult supportResistance =
                 supportResistanceService.analyze(context);
 
+        SupportResistanceService.RoleReversalResult roleReversals =
+                supportResistance == null
+                        ? null
+                        : supportResistanceService.analyzeRoleReversals(
+                                context,
+                                supportResistance
+                        );
+
         LiquidityAnalysisService.LiquidityResult liquidity =
                 liquidityAnalysisService.analyze(context);
 
         PullbackAnalysisService.PullbackResult pullback =
-                pullbackAnalysisService.analyze(context);
+                pullbackAnalysisService.analyze(
+                        context,
+                        supportResistance
+                );
 
         FlipDetectionService.FlipResult flip =
-                flipDetectionService.analyze(context);
+                flipDetectionService.analyze(
+                        context,
+                        supportResistance,
+                        roleReversals
+                );
 
         ShiftDetectionService.ShiftResult shift =
-                shiftDetectionService.analyze(context);
+                shiftDetectionService.analyze(
+                        context,
+                        liquidity
+                );
 
         FakeoutDetectionService.FakeoutResult fakeout =
-                fakeoutDetectionService.analyze(context);
+                fakeoutDetectionService.analyze(
+                        context,
+                        liquidity
+                );
 
-        String direction = determineDirection(trend);
+        // Strategy 2 independently determines the direction.
+        Strategy2Decision strategy2Decision = evaluateStrategy2(
+                pullback,
+                flip,
+                shift,
+                fakeout
+        );
 
         return new TimeframeForecast(
                 normalizedSymbol,
                 normalizedTimeframe,
-                direction,
+                strategy2Decision.direction(),
                 trend,
                 supportResistance,
                 liquidity,
@@ -138,38 +181,154 @@ public class ForexPulseForecastingEngine {
                 flip,
                 shift,
                 fakeout,
+                strategy2Decision,
                 OffsetDateTime.now()
         );
     }
 
     /**
-     * MarketTrendService remains the single authoritative
-     * source of directional bias.
-     *
-     * Flip, shift and fakeout remain supporting evidence.
-     * They cannot independently override market direction.
+     * Strategy 2 independently evaluates directional evidence.
+     * Strategy 1 is not used in this decision.
      */
-    private String determineDirection(
-            MarketTrendService.TrendResult trend) {
+    private Strategy2Decision evaluateStrategy2(
+            PullbackAnalysisService.PullbackResult pullback,
+            FlipDetectionService.FlipResult flip,
+            ShiftDetectionService.ShiftResult shift,
+            FakeoutDetectionService.FakeoutResult fakeout) {
 
-        if (trend == null) {
-            return "NEUTRAL";
+        List<String> bullishEvidence = new ArrayList<>();
+        List<String> bearishEvidence = new ArrayList<>();
+
+        // Only confirmed pullbacks count.
+        if (pullback != null
+                && pullback.detected()
+                && pullback.reason() != null
+                && pullback.reason().startsWith("CONFIRMED_")) {
+
+            addEvidence(
+                    pullback.direction(),
+                    "CONFIRMED_PULLBACK",
+                    bullishEvidence,
+                    bearishEvidence
+            );
         }
 
-        return normalizeDirection(trend.direction());
+        // Confirmed support/resistance role reversal.
+        if (flip != null && flip.detected()) {
+            addEvidence(
+                    flip.direction(),
+                    "CONFIRMED_FLIP",
+                    bullishEvidence,
+                    bearishEvidence
+            );
+        }
+
+        // Confirmed structural shift.
+        if (shift != null && shift.detected()) {
+            addEvidence(
+                    shift.direction(),
+                    "CONFIRMED_SHIFT",
+                    bullishEvidence,
+                    bearishEvidence
+            );
+        }
+
+        // Confirmed liquidity sweep and reclaim.
+        if (fakeout != null && fakeout.detected()) {
+            addEvidence(
+                    fakeout.direction(),
+                    "CONFIRMED_FAKEOUT",
+                    bullishEvidence,
+                    bearishEvidence
+            );
+        }
+
+        boolean hasBullishEvidence = !bullishEvidence.isEmpty();
+        boolean hasBearishEvidence = !bearishEvidence.isEmpty();
+
+        List<String> evidence = new ArrayList<>();
+        evidence.addAll(bullishEvidence);
+        evidence.addAll(bearishEvidence);
+
+        if (!hasBullishEvidence && !hasBearishEvidence) {
+            return new Strategy2Decision(
+                    "WAITING",
+                    "NEUTRAL",
+                    false,
+                    evidence,
+                    "NO_CONFIRMED_STRATEGY_2_EVIDENCE"
+            );
+        }
+
+        // Opposing Strategy 2 evidence produces MIXED.
+        if (hasBullishEvidence && hasBearishEvidence) {
+            return new Strategy2Decision(
+                    "MIXED",
+                    "MIXED",
+                    false,
+                    evidence,
+                    "STRATEGY_2_HAS_BULLISH_AND_BEARISH_EVIDENCE"
+            );
+        }
+
+        String direction = hasBullishEvidence ? "UP" : "DOWN";
+
+        List<String> directionalEvidence =
+                hasBullishEvidence
+                        ? bullishEvidence
+                        : bearishEvidence;
+
+        // One confirmed component gives a provisional direction.
+        if (directionalEvidence.size() < MINIMUM_CONFIRMED_EVIDENCE) {
+            return new Strategy2Decision(
+                    "PROVISIONAL",
+                    direction,
+                    false,
+                    evidence,
+                    "ONE_CONFIRMED_EVIDENCE_TYPE_STRATEGY_2_DIRECTION_PROVISIONAL"
+            );
+        }
+
+        // Two or more distinct components agree.
+        return new Strategy2Decision(
+                "CONFIRMED",
+                direction,
+                false,
+                evidence,
+                "MULTIPLE_CONFIRMED_STRATEGY_2_EVIDENCE_TYPES_AGREE"
+        );
     }
 
-    private String normalizeDirection(String direction) {
+    private void addEvidence(
+            String direction,
+            String evidenceName,
+            List<String> bullishEvidence,
+            List<String> bearishEvidence) {
 
-        if (direction == null) {
-            return "NEUTRAL";
+        if (direction == null || direction.isBlank()) {
+            return;
         }
 
-        return switch (direction.trim().toUpperCase(Locale.ROOT)) {
-            case "BULLISH", "UP" -> "UP";
-            case "BEARISH", "DOWN" -> "DOWN";
-            default -> "NEUTRAL";
-        };
+        switch (direction.trim().toUpperCase(Locale.ROOT)) {
+            case "BULLISH", "UP" ->
+                    addUnique(bullishEvidence, evidenceName);
+
+            case "BEARISH", "DOWN" ->
+                    addUnique(bearishEvidence, evidenceName);
+
+            default -> {
+                // Ignore neutral or unsupported directions.
+            }
+        }
+    }
+
+    private void addUnique(
+            List<String> evidence,
+            String evidenceName) {
+
+        if (!evidence.contains(evidenceName)) {
+            evidence.add(evidenceName);
+        }
     }
 
     private String normalizeSymbol(String symbol) {
@@ -204,11 +363,8 @@ public class ForexPulseForecastingEngine {
     }
 
     /**
-     * BUY/SELL requires matching timeframe directions
-     * and validated probability >= 75%.
-     *
-     * Probability remains null until a validated
-     * probability model is implemented.
+     * BUY/SELL remains disabled until probability
+     * is backed by a validated model.
      */
     private ForecastPair combine(
             String strategy,
@@ -219,7 +375,8 @@ public class ForexPulseForecastingEngine {
                 first.predictedDirection().equals(
                         second.predictedDirection()
                 )
-                && !"NEUTRAL".equals(first.predictedDirection());
+                && !"NEUTRAL".equals(first.predictedDirection())
+                && !"MIXED".equals(first.predictedDirection());
 
         String direction = agreement
                 ? first.predictedDirection()
@@ -230,8 +387,8 @@ public class ForexPulseForecastingEngine {
         String signal = "WAIT";
 
         String reason = agreement
-                ? "TIMEFRAME_DIRECTIONS_AGREE_BUT_PROBABILITY_IS_NOT_VALIDATED"
-                : "TIMEFRAME_DIRECTIONS_DO_NOT_AGREE";
+                ? "STRATEGY_2_TIMEFRAME_DIRECTIONS_AGREE_BUT_PROBABILITY_IS_NOT_VALIDATED"
+                : "STRATEGY_2_TIMEFRAME_DIRECTIONS_DO_NOT_AGREE";
 
         return new ForecastPair(
                 strategy,
@@ -246,6 +403,14 @@ public class ForexPulseForecastingEngine {
         );
     }
 
+    public record Strategy2Decision(
+            String status,
+            String direction,
+            boolean confirmsStrategy1,
+            List<String> confirmedEvidence,
+            String reason
+    ) {}
+
     public record TimeframeForecast(
             String symbol,
             String timeframe,
@@ -257,6 +422,7 @@ public class ForexPulseForecastingEngine {
             FlipDetectionService.FlipResult flip,
             ShiftDetectionService.ShiftResult shift,
             FakeoutDetectionService.FakeoutResult fakeout,
+            Strategy2Decision strategy2Decision,
             OffsetDateTime generatedAt
     ) {}
 

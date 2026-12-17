@@ -33,9 +33,14 @@ public class Forecast {
     @Column(nullable = false, length = 10)
     private String timeframe;
 
-    @NotNull
+    // Null until a validated price-target model is available.
     @DecimalMin("0.00000001")
-    @Column(name = "predicted_price", nullable = false, precision = 20, scale = 8)
+    @Column(
+            name = "predicted_price",
+            nullable = true,
+            precision = 20,
+            scale = 8
+    )
     private BigDecimal predictedPrice;
 
     @NotBlank
@@ -66,8 +71,7 @@ public class Forecast {
     @Column(name = "target_time", nullable = false)
     private OffsetDateTime targetTime;
 
-    // Forecast evaluation fields
-
+    // Market price at forecast generation.
     @DecimalMin("0.00000001")
     @Column(name = "reference_price", precision = 20, scale = 8)
     private BigDecimal referencePrice;

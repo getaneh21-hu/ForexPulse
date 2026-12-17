@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -62,55 +63,27 @@ public class MarketTrendService {
         this.marketPriceRepository = marketPriceRepository;
     }
 
-    /*
-     * Backward-compatible method.
-     */
     public TrendResult analyze(String symbol, String timeframe) {
         return analyzeContext(symbol, timeframe).trend();
     }
 
-    /*
-     * Main shared-analysis method.
-     *
-     * All completed candles are used for calculations.
-     * Only the latest 10 swing points are returned.
-     *
-     * Candle order: newest first.
-     */
     public MarketAnalysisContext analyzeContext(
             String symbol,
             String timeframe) {
 
-        if (symbol == null || symbol.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Instrument symbol is required.");
-        }
-
-        if (timeframe == null || timeframe.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Timeframe is required.");
-        }
-
-        String normalizedSymbol =
-                symbol.trim().toUpperCase(Locale.ROOT);
-
-        String normalizedTimeframe =
-                timeframe.trim().toUpperCase(Locale.ROOT);
-
-        if (!SUPPORTED_TIMEFRAMES.contains(normalizedTimeframe)) {
-            throw new IllegalArgumentException(
-                    "Unsupported timeframe. Use 15M, 1H, 4H, or 1D.");
-        }
+        String normalizedSymbol = normalizeSymbol(symbol);
+        String normalizedTimeframe = normalizeTimeframe(timeframe);
 
         Instrument instrument = instrumentRepository
                 .findBySymbolIgnoreCase(normalizedSymbol)
                 .orElseThrow(() -> new ResourceNotFoundException(
-                        "Instrument not found: " + normalizedSymbol));
+                        "Instrument not found: " + normalizedSymbol
+                ));
 
         OffsetDateTime completedBefore =
                 calculateCompletedBefore(normalizedTimeframe);
 
-        List<MarketPrice> allCandles =
+        List<MarketPrice> retrievedCandles =
                 marketPriceRepository.findCompletedCandles(
                         instrument,
                         normalizedTimeframe,
@@ -118,31 +91,58 @@ public class MarketTrendService {
                         PageRequest.of(0, MAX_CANDLES)
                 );
 
-        List<MarketPrice> candles = allCandles.stream()
-                .filter(candle ->
-                        isForecastingDay(candle.getCandleTime()))
-                .toList();
+        if (retrievedCandles == null || retrievedCandles.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "No completed candles are available for "
+                            + normalizedSymbol + " "
+                            + normalizedTimeframe + "."
+            );
+        }
+
+        /*
+         * Normalize candle ordering explicitly.
+         * All internal analysis uses newest-first candles.
+         */
+        List<MarketPrice> candles = new ArrayList<>(
+                retrievedCandles
+        );
+
+        candles.removeIf(candle ->
+                !hasValidOhlc(candle)
+                        || !isForecastingDay(candle.getCandleTime())
+        );
+
+        candles.sort(
+                Comparator.comparing(MarketPrice::getCandleTime)
+                        .reversed()
+        );
 
         if (candles.size() < (SWING_LOOKBACK * 2) + 1) {
             throw new IllegalArgumentException(
-                    "At least 5 completed weekday candles are required "
-                            + "for swing detection. Available: "
-                            + candles.size());
+                    "At least 5 valid completed weekday candles are "
+                            + "required for swing detection. Available: "
+                            + candles.size()
+            );
         }
 
-        // Full swing history is used internally for calculations.
-        List<SwingPoint> swingPoints =
+        /*
+         * Swing detection and BOS use the same normalized candles.
+         */
+        List<SwingPoint> allSwingPoints =
                 detectSwingPoints(candles);
 
-        List<SwingPoint> highs = swingPoints.stream()
+        List<SwingPoint> highs = allSwingPoints.stream()
                 .filter(point -> "HIGH".equals(point.type()))
                 .toList();
 
-        List<SwingPoint> lows = swingPoints.stream()
+        List<SwingPoint> lows = allSwingPoints.stream()
                 .filter(point -> "LOW".equals(point.type()))
                 .toList();
 
         BigDecimal latestClose = candles.get(0).getClose();
+
+        OffsetDateTime latestCandleTime =
+                candles.get(0).getCandleTime();
 
         String breakOfStructure =
                 detectBreakOfStructure(candles, highs, lows);
@@ -151,25 +151,33 @@ public class MarketTrendService {
                 determineSwingStructure(highs, lows);
 
         String direction =
-                determineDirection(swingStructure, breakOfStructure);
+                determineDirection(
+                        swingStructure,
+                        breakOfStructure
+                );
 
         SwingPoint latestHigh =
-                highs.isEmpty() ? null : highs.get(highs.size() - 1);
+                highs.isEmpty()
+                        ? null
+                        : highs.get(highs.size() - 1);
 
         SwingPoint latestLow =
-                lows.isEmpty() ? null : lows.get(lows.size() - 1);
+                lows.isEmpty()
+                        ? null
+                        : lows.get(lows.size() - 1);
 
-        // Limit only the API response, not the analysis.
         int responseStartIndex = Math.max(
                 0,
-                swingPoints.size() - MAX_RESPONSE_SWING_POINTS
+                allSwingPoints.size() - MAX_RESPONSE_SWING_POINTS
         );
 
         List<SwingPoint> responseSwingPoints =
-                List.copyOf(swingPoints.subList(
-                        responseStartIndex,
-                        swingPoints.size()
-                ));
+                List.copyOf(
+                        allSwingPoints.subList(
+                                responseStartIndex,
+                                allSwingPoints.size()
+                        )
+                );
 
         TrendResult trend = new TrendResult(
                 instrument.getSymbol(),
@@ -181,28 +189,94 @@ public class MarketTrendService {
                 latestLow,
                 responseSwingPoints,
                 latestClose,
-                candles.get(0).getCandleTime(),
+                latestCandleTime,
                 candles.size(),
                 OffsetDateTime.now()
         );
 
         return new MarketAnalysisContext(
                 trend,
-                candles
+                candles,
+                allSwingPoints
         );
     }
 
+    private String normalizeSymbol(String symbol) {
+
+        if (symbol == null || symbol.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Instrument symbol is required."
+            );
+        }
+
+        return symbol.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private String normalizeTimeframe(String timeframe) {
+
+        if (timeframe == null || timeframe.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Timeframe is required."
+            );
+        }
+
+        String normalized =
+                timeframe.trim().toUpperCase(Locale.ROOT);
+
+        if (!SUPPORTED_TIMEFRAMES.contains(normalized)) {
+            throw new IllegalArgumentException(
+                    "Unsupported timeframe. Use 15M, 1H, 4H, or 1D."
+            );
+        }
+
+        return normalized;
+    }
+
+    /**
+     * Strict OHLC validation.
+     * Every price must be inside the candle's high/low range.
+     */
+    private boolean hasValidOhlc(MarketPrice candle) {
+
+        if (candle == null
+                || candle.getCandleTime() == null
+                || candle.getOpen() == null
+                || candle.getHigh() == null
+                || candle.getLow() == null
+                || candle.getClose() == null) {
+            return false;
+        }
+
+        BigDecimal open = candle.getOpen();
+        BigDecimal high = candle.getHigh();
+        BigDecimal low = candle.getLow();
+        BigDecimal close = candle.getClose();
+
+        return high.compareTo(low) >= 0
+                && high.compareTo(open) >= 0
+                && high.compareTo(close) >= 0
+                && low.compareTo(open) <= 0
+                && low.compareTo(close) <= 0;
+    }
+
+    /**
+     * Detects confirmed swing highs and lows.
+     *
+     * Input: newest first.
+     * Output: chronological swing points.
+     *
+     * A swing requires two completed candles on both sides.
+     */
     private List<SwingPoint> detectSwingPoints(
-            List<MarketPrice> candles) {
+            List<MarketPrice> candlesNewestFirst) {
 
         List<SwingCandidate> candidates = new ArrayList<>();
 
-        // Input candles are newest first.
-        for (int i = candles.size() - SWING_LOOKBACK - 1;
+        for (int i = candlesNewestFirst.size() - SWING_LOOKBACK - 1;
              i >= SWING_LOOKBACK;
              i--) {
 
-            MarketPrice current = candles.get(i);
+            MarketPrice current = candlesNewestFirst.get(i);
 
             boolean isSwingHigh = true;
             boolean isSwingLow = true;
@@ -211,8 +285,11 @@ public class MarketTrendService {
                  offset <= SWING_LOOKBACK;
                  offset++) {
 
-                MarketPrice newer = candles.get(i - offset);
-                MarketPrice older = candles.get(i + offset);
+                MarketPrice newer =
+                        candlesNewestFirst.get(i - offset);
+
+                MarketPrice older =
+                        candlesNewestFirst.get(i + offset);
 
                 if (current.getHigh().compareTo(newer.getHigh()) <= 0
                         || current.getHigh().compareTo(older.getHigh()) <= 0) {
@@ -225,25 +302,28 @@ public class MarketTrendService {
                 }
             }
 
-            // Ignore ambiguous candles that qualify as both.
             if (isSwingHigh && isSwingLow) {
                 continue;
             }
 
             if (isSwingHigh) {
-                candidates.add(new SwingCandidate(
-                        "HIGH",
-                        current.getHigh(),
-                        current.getCandleTime()
-                ));
+                candidates.add(
+                        new SwingCandidate(
+                                "HIGH",
+                                current.getHigh(),
+                                current.getCandleTime()
+                        )
+                );
             }
 
             if (isSwingLow) {
-                candidates.add(new SwingCandidate(
-                        "LOW",
-                        current.getLow(),
-                        current.getCandleTime()
-                ));
+                candidates.add(
+                        new SwingCandidate(
+                                "LOW",
+                                current.getLow(),
+                                current.getCandleTime()
+                        )
+                );
             }
         }
 
@@ -251,11 +331,16 @@ public class MarketTrendService {
                 Comparator.comparing(SwingCandidate::candleTime)
         );
 
-        return classifySwingCandidates(
-                normalizeSwingCandidates(candidates)
-        );
+        List<SwingCandidate> normalized =
+                normalizeSwingCandidates(candidates);
+
+        return classifySwingCandidates(normalized);
     }
 
+    /**
+     * Removes consecutive same-type swing candidates.
+     * Keeps the most extreme candidate.
+     */
     private List<SwingCandidate> normalizeSwingCandidates(
             List<SwingCandidate> candidates) {
 
@@ -294,6 +379,9 @@ public class MarketTrendService {
         return normalized;
     }
 
+    /**
+     * Classifies swing points into HH, HL, LH and LL.
+     */
     private List<SwingPoint> classifySwingCandidates(
             List<SwingCandidate> candidates) {
 
@@ -311,7 +399,8 @@ public class MarketTrendService {
                                 ? "FIRST_HIGH"
                                 : switch (compareWithTolerance(
                                         candidate.price(),
-                                        previousHigh.price())) {
+                                        previousHigh.price()
+                                )) {
                                     case 1 -> "HH";
                                     case -1 -> "LH";
                                     default -> "EQUAL_HIGH";
@@ -334,7 +423,8 @@ public class MarketTrendService {
                                 ? "FIRST_LOW"
                                 : switch (compareWithTolerance(
                                         candidate.price(),
-                                        previousLow.price())) {
+                                        previousLow.price()
+                                )) {
                                     case 1 -> "HL";
                                     case -1 -> "LL";
                                     default -> "EQUAL_LOW";
@@ -359,13 +449,21 @@ public class MarketTrendService {
             BigDecimal current,
             BigDecimal previous) {
 
+        if (current == null || previous == null) {
+            return 0;
+        }
+
         BigDecimal difference =
                 current.subtract(previous).abs();
 
         BigDecimal allowedDifference =
                 previous.abs()
                         .multiply(SWING_TOLERANCE_PERCENT)
-                        .divide(ONE_HUNDRED, 12, RoundingMode.HALF_UP);
+                        .divide(
+                                ONE_HUNDRED,
+                                12,
+                                RoundingMode.HALF_UP
+                        );
 
         if (difference.compareTo(allowedDifference) <= 0) {
             return 0;
@@ -374,6 +472,9 @@ public class MarketTrendService {
         return current.compareTo(previous) > 0 ? 1 : -1;
     }
 
+    /**
+     * Determines the latest structural pattern.
+     */
     private String determineSwingStructure(
             List<SwingPoint> highs,
             List<SwingPoint> lows) {
@@ -382,8 +483,11 @@ public class MarketTrendService {
             return "INSUFFICIENT_SWINGS";
         }
 
-        SwingPoint latestHigh = highs.get(highs.size() - 1);
-        SwingPoint latestLow = lows.get(lows.size() - 1);
+        SwingPoint latestHigh =
+                highs.get(highs.size() - 1);
+
+        SwingPoint latestLow =
+                lows.get(lows.size() - 1);
 
         String high = latestHigh.classification();
         String low = latestLow.classification();
@@ -407,6 +511,10 @@ public class MarketTrendService {
         return "MIXED_OR_EQUAL_STRUCTURE";
     }
 
+    /**
+     * BOS has priority over the broader swing structure.
+     * A BOS is directional evidence, not an automatic trade signal.
+     */
     private String determineDirection(
             String swingStructure,
             String breakOfStructure) {
@@ -430,23 +538,11 @@ public class MarketTrendService {
         return "NEUTRAL";
     }
 
-    /*
-     * Detects actual BOS events chronologically.
+    /**
+     * Finds the most recent confirmed close-based BOS.
      *
-     * A swing must first be confirmed by SWING_LOOKBACK
-     * newer completed candles.
-     *
-     * Bullish BOS:
-     * Previous close <= swing high
-     * Current close > swing high
-     *
-     * Bearish BOS:
-     * Previous close >= swing low
-     * Current close < swing low
-     *
-     * Wick-only breaks are not BOS.
-     * A break that happened before swing confirmation
-     * is not counted.
+     * Candle order is already normalized by analyzeContext.
+     * One candle index map is built and shared across all swings.
      */
     private String detectBreakOfStructure(
             List<MarketPrice> candlesNewestFirst,
@@ -491,7 +587,6 @@ public class MarketTrendService {
             );
 
             if (event != null) {
-
                 if (latestEvent == null
                         || event.candleIndex() > latestEvent.candleIndex()) {
 
@@ -518,7 +613,6 @@ public class MarketTrendService {
             );
 
             if (event != null) {
-
                 if (latestEvent == null
                         || event.candleIndex() > latestEvent.candleIndex()) {
 
@@ -542,9 +636,11 @@ public class MarketTrendService {
         return latestEvent.direction();
     }
 
-    /*
-     * Finds the first valid body-close crossing
-     * after the swing has been confirmed.
+    /**
+     * A BOS must happen after the swing's two-candle
+     * right-side confirmation period.
+     *
+     * Requires a close crossing the swing level.
      */
     private BosEvent findBreakEvent(
             List<MarketPrice> chronologicalCandles,
@@ -566,7 +662,6 @@ public class MarketTrendService {
             return null;
         }
 
-        // The swing becomes confirmed after two newer candles.
         int confirmationIndex =
                 swingIndex + SWING_LOOKBACK;
 
@@ -574,7 +669,6 @@ public class MarketTrendService {
             return null;
         }
 
-        // Only candles after confirmation can break this swing.
         for (int i = confirmationIndex + 1;
              i < chronologicalCandles.size();
              i++) {
@@ -596,10 +690,7 @@ public class MarketTrendService {
                                 && currentClose.compareTo(swing.price()) > 0;
 
                 if (crossedAbove) {
-                    return new BosEvent(
-                            "BULLISH_BOS",
-                            i
-                    );
+                    return new BosEvent("BULLISH_BOS", i);
                 }
 
             } else {
@@ -609,10 +700,7 @@ public class MarketTrendService {
                                 && currentClose.compareTo(swing.price()) < 0;
 
                 if (crossedBelow) {
-                    return new BosEvent(
-                            "BEARISH_BOS",
-                            i
-                    );
+                    return new BosEvent("BEARISH_BOS", i);
                 }
             }
         }
@@ -620,15 +708,21 @@ public class MarketTrendService {
         return null;
     }
 
+    /**
+     * Determines the latest completed candle boundary.
+     */
     private OffsetDateTime calculateCompletedBefore(String timeframe) {
-
-        ZonedDateTime nowNY =
-                OffsetDateTime.now().atZoneSameInstant(MARKET_ZONE);
 
         if ("1D".equals(timeframe)) {
 
+            ZonedDateTime nowNY =
+                    OffsetDateTime.now()
+                            .atZoneSameInstant(MARKET_ZONE);
+
             ZonedDateTime latestSessionBoundary =
-                    nowNY.toLocalTime().compareTo(DAILY_SESSION_START) >= 0
+                    nowNY.toLocalTime().compareTo(
+                            DAILY_SESSION_START
+                    ) >= 0
                             ? nowNY.toLocalDate()
                                     .atTime(DAILY_SESSION_START)
                                     .atZone(MARKET_ZONE)
@@ -647,10 +741,23 @@ public class MarketTrendService {
             case "1H" -> Duration.ofHours(1);
             case "4H" -> Duration.ofHours(4);
             default -> throw new IllegalArgumentException(
-                    "Unsupported timeframe: " + timeframe);
+                    "Unsupported timeframe: " + timeframe
+            );
         };
 
-        return OffsetDateTime.now().minus(duration);
+        Instant now = Instant.now();
+        long intervalSeconds = duration.getSeconds();
+
+        long completedBoundaryEpoch =
+                Math.floorDiv(
+                        now.getEpochSecond(),
+                        intervalSeconds
+                ) * intervalSeconds;
+
+        return OffsetDateTime.ofInstant(
+                Instant.ofEpochSecond(completedBoundaryEpoch),
+                ZoneOffset.UTC
+        );
     }
 
     private boolean isForecastingDay(OffsetDateTime candleTime) {
@@ -685,24 +792,23 @@ public class MarketTrendService {
             OffsetDateTime candleTime
     ) {}
 
-    /*
-     * Shared result for all price-action services.
-     *
-     * candlesNewestFirst contains the same completed weekday
-     * candles used by MarketTrendService.
-     */
     public record MarketAnalysisContext(
             TrendResult trend,
-            List<MarketPrice> candlesNewestFirst
+            List<MarketPrice> candlesNewestFirst,
+            List<SwingPoint> allSwingPoints
     ) {
         public MarketAnalysisContext {
             if (trend == null) {
                 throw new IllegalArgumentException(
-                        "Trend result is required.");
+                        "Trend result is required."
+                );
             }
 
             candlesNewestFirst =
                     List.copyOf(candlesNewestFirst);
+
+            allSwingPoints =
+                    List.copyOf(allSwingPoints);
         }
     }
 
