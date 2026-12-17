@@ -1,29 +1,18 @@
 
 package com.getaneh.forexpulse.analysis;
 
-import com.getaneh.forexpulse.entity.Instrument;
 import com.getaneh.forexpulse.entity.MarketPrice;
-import com.getaneh.forexpulse.exception.ResourceNotFoundException;
-import com.getaneh.forexpulse.repository.InstrumentRepository;
-import com.getaneh.forexpulse.repository.MarketPriceRepository;
 
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.DayOfWeek;
-import java.time.Duration;
-import java.time.LocalTime;
 import java.time.OffsetDateTime;
-import java.time.ZoneId;
-import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 
 @Service
 @Transactional(readOnly = true)
@@ -34,71 +23,82 @@ public class LiquidityAnalysisService {
 
     private static final int EQUAL_LEVEL_TOLERANCE_BPS = 10;
 
-    private static final ZoneId MARKET_ZONE =
-            ZoneId.of("America/New_York");
-
-    private static final LocalTime DAILY_SESSION_START =
-            LocalTime.of(17, 0);
-
-    private static final Set<String> SUPPORTED_TIMEFRAMES =
-            Set.of("15M", "1H", "4H", "1D");
-
-    private final InstrumentRepository instrumentRepository;
-    private final MarketPriceRepository marketPriceRepository;
-    private final MarketTrendService marketTrendService;
-
-    public LiquidityAnalysisService(
-            InstrumentRepository instrumentRepository,
-            MarketPriceRepository marketPriceRepository,
-            MarketTrendService marketTrendService) {
-
-        this.instrumentRepository = instrumentRepository;
-        this.marketPriceRepository = marketPriceRepository;
-        this.marketTrendService = marketTrendService;
-    }
-
+    /**
+     * Compatibility entry point.
+     *
+     * Creates one shared context through MarketTrendService.
+     */
     public LiquidityResult analyze(
             String symbol,
             String timeframe) {
 
         if (symbol == null || symbol.isBlank()) {
             throw new IllegalArgumentException(
-                    "Instrument symbol is required.");
+                    "Instrument symbol is required."
+            );
         }
 
         String normalizedSymbol =
                 symbol.trim().toUpperCase(Locale.ROOT);
 
-        String normalizedTimeframe = normalizeTimeframe(timeframe);
+        String normalizedTimeframe =
+                normalizeTimeframe(timeframe);
 
-        Instrument instrument = instrumentRepository
-                .findBySymbolIgnoreCase(normalizedSymbol)
-                .orElseThrow(() -> new ResourceNotFoundException(
-                        "Instrument not found: " + normalizedSymbol));
-
-        OffsetDateTime completedBefore =
-                calculateCompletedBefore(normalizedTimeframe);
-
-        List<MarketPrice> candles =
-                marketPriceRepository.findCompletedCandles(
-                        instrument,
-                        normalizedTimeframe,
-                        completedBefore,
-                        PageRequest.of(0, MAX_CANDLES)
+        MarketTrendService.MarketAnalysisContext context =
+                marketTrendService.analyzeContext(
+                        normalizedSymbol,
+                        normalizedTimeframe
                 );
 
+        return analyze(context);
+    }
+
+    private final MarketTrendService marketTrendService;
+
+    public LiquidityAnalysisService(
+            MarketTrendService marketTrendService) {
+
+        this.marketTrendService = marketTrendService;
+    }
+
+    /**
+     * Analyzes liquidity using the shared market context.
+     *
+     * No additional database queries are performed.
+     */
+    public LiquidityResult analyze(
+            MarketTrendService.MarketAnalysisContext context) {
+
+        if (context == null || context.trend() == null) {
+            throw new IllegalArgumentException(
+                    "Market analysis context is required."
+            );
+        }
+
+        MarketTrendService.TrendResult trend =
+                context.trend();
+
+        String symbol = trend.symbol();
+        String timeframe = trend.timeframe();
+
+        // Context candles are newest first.
+        List<MarketPrice> newestFirst =
+                context.candlesNewestFirst();
+
         List<MarketPrice> chronological =
-                new ArrayList<>(candles);
+                new ArrayList<>(
+                        newestFirst.subList(
+                                0,
+                                Math.min(newestFirst.size(), MAX_CANDLES)
+                        )
+                );
 
         Collections.reverse(chronological);
 
-        chronological.removeIf(candle ->
-                !isForecastingDay(candle.getCandleTime()));
-
         if (chronological.size() < MIN_CANDLES) {
             return new LiquidityResult(
-                    normalizedSymbol,
-                    normalizedTimeframe,
+                    symbol,
+                    timeframe,
                     List.of(),
                     List.of(),
                     null,
@@ -109,14 +109,11 @@ public class LiquidityAnalysisService {
 
         // MarketTrendService is the authoritative source
         // for confirmed swing highs and swing lows.
-        MarketTrendService.TrendResult trend =
-                marketTrendService.analyze(
-                        normalizedSymbol,
-                        normalizedTimeframe
-                );
+        List<MarketTrendService.SwingPoint> swingPoints =
+                trend.swingPoints();
 
         List<LiquidityLevel> levels =
-                detectEqualLevels(trend.swingPoints());
+                detectEqualLevels(swingPoints);
 
         SweepResult latestSweep =
                 detectLatestSweep(chronological, levels);
@@ -130,8 +127,8 @@ public class LiquidityAnalysisService {
                 .toList();
 
         return new LiquidityResult(
-                normalizedSymbol,
-                normalizedTimeframe,
+                symbol,
+                timeframe,
                 List.copyOf(activeLevels),
                 List.copyOf(sweptLevels),
                 latestSweep,
@@ -146,6 +143,10 @@ public class LiquidityAnalysisService {
      */
     private List<LiquidityLevel> detectEqualLevels(
             List<MarketTrendService.SwingPoint> swingPoints) {
+
+        if (swingPoints == null || swingPoints.isEmpty()) {
+            return List.of();
+        }
 
         List<LiquidityLevel> levels = new ArrayList<>();
 
@@ -256,7 +257,8 @@ public class LiquidityAnalysisService {
                     existing.type() == candidate.type()
                             && isEqual(
                                     existing.price(),
-                                    candidate.price())
+                                    candidate.price()
+                            )
             );
 
             if (!duplicate) {
@@ -322,70 +324,21 @@ public class LiquidityAnalysisService {
         );
     }
 
-    private OffsetDateTime calculateCompletedBefore(
-            String timeframe) {
-
-        ZonedDateTime nowNY =
-                OffsetDateTime.now()
-                        .atZoneSameInstant(MARKET_ZONE);
-
-        if ("1D".equals(timeframe)) {
-
-            ZonedDateTime latestSessionBoundary =
-                    nowNY.toLocalTime()
-                            .compareTo(DAILY_SESSION_START) >= 0
-                            ? nowNY.toLocalDate()
-                                    .atTime(DAILY_SESSION_START)
-                                    .atZone(MARKET_ZONE)
-                            : nowNY.toLocalDate()
-                                    .minusDays(1)
-                                    .atTime(DAILY_SESSION_START)
-                                    .atZone(MARKET_ZONE);
-
-            return latestSessionBoundary
-                    .minusDays(1)
-                    .toOffsetDateTime();
-        }
-
-        Duration duration = switch (timeframe) {
-            case "15M" -> Duration.ofMinutes(15);
-            case "1H" -> Duration.ofHours(1);
-            case "4H" -> Duration.ofHours(4);
-            default -> throw new IllegalArgumentException(
-                    "Unsupported timeframe: " + timeframe);
-        };
-
-        return OffsetDateTime.now().minus(duration);
-    }
-
-    private boolean isForecastingDay(
-            OffsetDateTime candleTime) {
-
-        if (candleTime == null) {
-            return false;
-        }
-
-        DayOfWeek day = candleTime
-                .atZoneSameInstant(MARKET_ZONE)
-                .getDayOfWeek();
-
-        return day != DayOfWeek.SATURDAY
-                && day != DayOfWeek.SUNDAY;
-    }
-
     private String normalizeTimeframe(String timeframe) {
 
         if (timeframe == null || timeframe.isBlank()) {
             throw new IllegalArgumentException(
-                    "Timeframe is required.");
+                    "Timeframe is required."
+            );
         }
 
         String normalized =
                 timeframe.trim().toUpperCase(Locale.ROOT);
 
-        if (!SUPPORTED_TIMEFRAMES.contains(normalized)) {
+        if (!List.of("15M", "1H", "4H", "1D").contains(normalized)) {
             throw new IllegalArgumentException(
-                    "Unsupported timeframe. Use 15M, 1H, 4H, or 1D.");
+                    "Unsupported timeframe. Use 15M, 1H, 4H, or 1D."
+            );
         }
 
         return normalized;

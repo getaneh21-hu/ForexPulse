@@ -1,7 +1,10 @@
 
 package com.getaneh.forexpulse.forecasting;
 
-import com.getaneh.forexpulse.analysis.TechnicalAnalysisService;
+import com.getaneh.forexpulse.analysis.MarketTrendService;
+import com.getaneh.forexpulse.analysis.MarketTrendService.TrendResult;
+import com.getaneh.forexpulse.entity.Instrument;
+import com.getaneh.forexpulse.exception.ResourceNotFoundException;
 import com.getaneh.forexpulse.repository.InstrumentRepository;
 
 import org.springframework.stereotype.Service;
@@ -17,14 +20,14 @@ public class MultiTimeframeForecastingService {
     private static final BigDecimal REQUIRED_PROBABILITY =
             new BigDecimal("75.00");
 
-    private final TechnicalAnalysisService analysisService;
+    private final MarketTrendService marketTrendService;
     private final InstrumentRepository instrumentRepository;
 
     public MultiTimeframeForecastingService(
-            TechnicalAnalysisService analysisService,
+            MarketTrendService marketTrendService,
             InstrumentRepository instrumentRepository) {
 
-        this.analysisService = analysisService;
+        this.marketTrendService = marketTrendService;
         this.instrumentRepository = instrumentRepository;
     }
 
@@ -38,60 +41,37 @@ public class MultiTimeframeForecastingService {
         String normalizedSymbol =
                 symbol.trim().toUpperCase(Locale.ROOT);
 
-        instrumentRepository.findBySymbolIgnoreCase(normalizedSymbol)
-                .orElseThrow(() -> new IllegalArgumentException(
+        Instrument instrument = instrumentRepository
+                .findBySymbolIgnoreCase(normalizedSymbol)
+                .orElseThrow(() -> new ResourceNotFoundException(
                         "Instrument not found: " + normalizedSymbol));
 
-        // SHORT_TERM: 15M + 4H
-        var analysis15M =
-                analysisService.analyze(normalizedSymbol, "15M");
-
-        var analysis4H =
-                analysisService.analyze(normalizedSymbol, "4H");
+        String validatedSymbol = instrument.getSymbol();
 
         StrategyResult shortTerm = evaluatePair(
                 "SHORT_TERM",
                 "15M",
-                analysis15M.trend(),
                 "4H",
-                analysis4H.trend()
+                validatedSymbol
         );
-
-        // LONG_TERM: 1H + 1D
-        var analysis1H =
-                analysisService.analyze(normalizedSymbol, "1H");
-
-        var analysis1D =
-                analysisService.analyze(normalizedSymbol, "1D");
 
         StrategyResult longTerm = evaluatePair(
                 "LONG_TERM",
                 "1H",
-                analysis1H.trend(),
                 "1D",
-                analysis1D.trend()
+                validatedSymbol
         );
 
         String reason;
 
-        if (!shortTerm.agreement() && !longTerm.agreement()) {
-
-            reason = "Both strategies have conflicting or neutral "
-                    + "timeframe directions.";
-
-        } else if (shortTerm.agreement() || longTerm.agreement()) {
-
-            reason = "Timeframe direction agreement found. "
-                    + "Validated probability is not yet available, "
-                    + "so the trading signal remains WAIT.";
-
+        if (shortTerm.agreement() || longTerm.agreement()) {
+            reason = "TIMEFRAME_DIRECTIONS_AGREE_BUT_PROBABILITY_IS_NOT_VALIDATED";
         } else {
-
-            reason = "WAIT: No validated probability is available.";
+            reason = "TIMEFRAME_DIRECTIONS_DO_NOT_AGREE_OR_ARE_NEUTRAL";
         }
 
         return new MultiTimeframeResult(
-                normalizedSymbol,
+                validatedSymbol,
                 shortTerm,
                 longTerm,
                 reason
@@ -101,29 +81,33 @@ public class MultiTimeframeForecastingService {
     private StrategyResult evaluatePair(
             String strategy,
             String firstTimeframe,
-            String firstTrend,
             String secondTimeframe,
-            String secondTrend) {
+            String symbol) {
+
+        TrendResult firstTrend =
+                marketTrendService.analyze(symbol, firstTimeframe);
+
+        TrendResult secondTrend =
+                marketTrendService.analyze(symbol, secondTimeframe);
 
         String firstDirection =
-                normalizeDirection(firstTrend);
+                normalizeDirection(firstTrend.direction());
 
         String secondDirection =
-                normalizeDirection(secondTrend);
+                normalizeDirection(secondTrend.direction());
 
         boolean agreement =
-                firstDirection.equals(secondDirection)
-                        && !firstDirection.equals("NEUTRAL");
+                !firstDirection.equals("NEUTRAL")
+                        && firstDirection.equals(secondDirection);
 
         String direction = agreement
                 ? firstDirection
                 : "NEUTRAL";
 
-        // Probability is intentionally unavailable until validated.
+        // Probability is not validated yet.
         BigDecimal probability = null;
 
         String signal = determineSignal(
-                direction,
                 agreement,
                 probability
         );
@@ -141,38 +125,29 @@ public class MultiTimeframeForecastingService {
         );
     }
 
-    private String normalizeDirection(String trend) {
+    private String normalizeDirection(String direction) {
 
-        if ("BULLISH".equalsIgnoreCase(trend)) {
-            return "UP";
+        if (direction == null) {
+            return "NEUTRAL";
         }
 
-        if ("BEARISH".equalsIgnoreCase(trend)) {
-            return "DOWN";
-        }
-
-        return "NEUTRAL";
+        return switch (direction.trim().toUpperCase(Locale.ROOT)) {
+            case "BULLISH", "UP" -> "UP";
+            case "BEARISH", "DOWN" -> "DOWN";
+            default -> "NEUTRAL";
+        };
     }
 
     private String determineSignal(
-            String direction,
             boolean agreement,
             BigDecimal probability) {
 
-        if (!agreement || direction == null || probability == null) {
+        if (!agreement || probability == null) {
             return "WAIT";
         }
 
         if (probability.compareTo(REQUIRED_PROBABILITY) < 0) {
             return "WAIT";
-        }
-
-        if ("UP".equals(direction)) {
-            return "BUY";
-        }
-
-        if ("DOWN".equals(direction)) {
-            return "SELL";
         }
 
         return "WAIT";

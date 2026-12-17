@@ -1,7 +1,7 @@
 
 package com.getaneh.forexpulse.forecasting;
 
-import com.getaneh.forexpulse.analysis.TechnicalAnalysisService;
+import com.getaneh.forexpulse.analysis.ForexPulseForecastingEngine;
 import com.getaneh.forexpulse.dto.ForecastResponse;
 import com.getaneh.forexpulse.entity.Forecast;
 import com.getaneh.forexpulse.entity.Instrument;
@@ -12,7 +12,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalTime;
@@ -26,6 +25,8 @@ import java.util.Set;
 @Service
 public class ForecastingService {
 
+    private static final String SUPPORTED_SYMBOL = "XAU/USD";
+
     private static final Set<String> TIMEFRAMES =
             Set.of("15M", "1H", "4H", "1D");
 
@@ -35,16 +36,16 @@ public class ForecastingService {
     private static final LocalTime DAILY_SESSION_CLOSE =
             LocalTime.of(17, 0);
 
-    private final TechnicalAnalysisService analysisService;
+    private final ForexPulseForecastingEngine forecastingEngine;
     private final InstrumentRepository instrumentRepository;
     private final ForecastRepository forecastRepository;
 
     public ForecastingService(
-            TechnicalAnalysisService analysisService,
+            ForexPulseForecastingEngine forecastingEngine,
             InstrumentRepository instrumentRepository,
             ForecastRepository forecastRepository) {
 
-        this.analysisService = analysisService;
+        this.forecastingEngine = forecastingEngine;
         this.instrumentRepository = instrumentRepository;
         this.forecastRepository = forecastRepository;
     }
@@ -67,6 +68,11 @@ public class ForecastingService {
 
         String normalizedTimeframe =
                 timeframe.trim().toUpperCase(Locale.ROOT);
+
+        if (!SUPPORTED_SYMBOL.equals(normalizedSymbol)) {
+            throw new IllegalArgumentException(
+                    "ForexPulse currently supports XAU/USD only.");
+        }
 
         if (!TIMEFRAMES.contains(normalizedTimeframe)) {
             throw new IllegalArgumentException(
@@ -104,7 +110,6 @@ public class ForecastingService {
                                 generatedAt
                         );
 
-        // Return the existing forecast only when this slot already has one.
         if (alreadyGenerated) {
 
             Forecast existingForecast =
@@ -118,32 +123,45 @@ public class ForecastingService {
             return ForecastResponse.from(existingForecast);
         }
 
-        // Run technical analysis.
-        TechnicalAnalysisService.AnalysisResult analysis =
-                analysisService.analyze(
+        // Run price-action analysis.
+        ForexPulseForecastingEngine.TimeframeForecast analysis =
+                forecastingEngine.analyzeTimeframe(
                         normalizedSymbol,
-                        normalizedTimeframe);
+                        normalizedTimeframe
+                );
 
-        BigDecimal currentPrice = analysis.latestClose();
-        BigDecimal rsi = analysis.rsi14();
+        if (analysis == null
+                || analysis.marketTrend() == null
+                || analysis.marketTrend().latestClose() == null) {
 
-        // Forecast direction: UP, DOWN, or NEUTRAL.
-        String direction = determineDirection(
-                analysis.trend(),
-                rsi);
+            throw new IllegalStateException(
+                    "Price-action analysis did not return a valid market price.");
+        }
 
-        BigDecimal predictedPrice = calculatePredictedPrice(
-                currentPrice,
-                analysis.sma14(),
-                analysis.ema14(),
-                direction);
+        BigDecimal currentPrice =
+                analysis.marketTrend().latestClose();
+
+        String direction = analysis.predictedDirection();
+
+        if (direction == null || direction.isBlank()) {
+            direction = "NEUTRAL";
+        }
+
+        direction = direction.trim().toUpperCase(Locale.ROOT);
+
+        if (!Set.of("UP", "DOWN", "NEUTRAL").contains(direction)) {
+            direction = "NEUTRAL";
+        }
+
+        // No validated price-target model exists yet.
+        // Keep predictedPrice equal to the reference price.
+        BigDecimal predictedPrice = currentPrice;
 
         OffsetDateTime targetTime =
                 calculateTargetTime(
                         generatedAt,
                         normalizedTimeframe);
 
-        // Create forecast record.
         Forecast forecast = new Forecast();
 
         forecast.setInstrument(instrument);
@@ -156,13 +174,11 @@ public class ForecastingService {
         // Probability remains unavailable until validated.
         forecast.setConfidenceScore(null);
 
-        // No BUY/SELL without validated probability.
+        // No BUY/SELL without validated forecasting evidence.
         forecast.setSignal("WAIT");
 
-        forecast.setModelName(
-                "ForexPulse Technical Analysis");
-
-        forecast.setModelVersion("1.1");
+        forecast.setModelName("ForexPulse Price Action");
+        forecast.setModelVersion("2.0");
 
         forecast.setGeneratedAt(generatedAt);
         forecast.setTargetTime(targetTime);
@@ -182,56 +198,6 @@ public class ForecastingService {
             default -> throw new IllegalArgumentException(
                     "Unsupported timeframe: " + timeframe);
         };
-    }
-
-    private String determineDirection(
-            String trend,
-            BigDecimal rsi) {
-
-        if ("BULLISH".equals(trend)
-                && rsi.compareTo(BigDecimal.valueOf(70)) < 0) {
-            return "UP";
-        }
-
-        if ("BEARISH".equals(trend)
-                && rsi.compareTo(BigDecimal.valueOf(30)) > 0) {
-            return "DOWN";
-        }
-
-        return "NEUTRAL";
-    }
-
-    private BigDecimal calculatePredictedPrice(
-            BigDecimal current,
-            BigDecimal sma,
-            BigDecimal ema,
-            String direction) {
-
-        if ("NEUTRAL".equals(direction)) {
-            return current.setScale(8, RoundingMode.HALF_UP);
-        }
-
-        BigDecimal average = sma.add(ema)
-                .divide(
-                        BigDecimal.valueOf(2),
-                        8,
-                        RoundingMode.HALF_UP);
-
-        BigDecimal adjustment = average.subtract(current)
-                .abs()
-                .multiply(new BigDecimal("0.10"));
-
-        BigDecimal predicted;
-
-        if ("UP".equals(direction)) {
-            predicted = current.add(adjustment);
-        } else {
-            predicted = current.subtract(adjustment);
-        }
-
-        return predicted
-                .max(new BigDecimal("0.00000001"))
-                .setScale(8, RoundingMode.HALF_UP);
     }
 
     private OffsetDateTime calculateTargetTime(

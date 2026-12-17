@@ -17,7 +17,19 @@ import java.util.Set;
 @Transactional(readOnly = true)
 public class SupportResistanceService {
 
+    /*
+     * Initial clustering tolerance:
+     * 10 basis points = 0.10%.
+     *
+     * Each cluster is measured from its first price,
+     * preventing unlimited chain clustering.
+     */
     private static final int LEVEL_TOLERANCE_BPS = 10;
+
+    private static final BigDecimal BASIS_POINTS =
+            BigDecimal.valueOf(10_000);
+
+    private static final int PRICE_SCALE = 8;
 
     private static final Set<String> SUPPORTED_TIMEFRAMES =
             Set.of("15M", "1H", "4H", "1D");
@@ -32,7 +44,6 @@ public class SupportResistanceService {
 
     /*
      * Backward-compatible method.
-     * Existing callers can continue using analyze(symbol, timeframe).
      */
     public SupportResistanceResult analyze(
             String symbol,
@@ -49,8 +60,9 @@ public class SupportResistanceService {
 
     /*
      * Shared-context method.
-     * Reuses the existing trend and swing points.
-     * Does not fetch candles or recalculate market structure.
+     *
+     * Reuses the existing completed candles and swing points.
+     * Does not recalculate market structure.
      */
     public SupportResistanceResult analyze(
             MarketTrendService.MarketAnalysisContext context) {
@@ -62,8 +74,7 @@ public class SupportResistanceService {
 
         MarketTrendService.TrendResult trend = context.trend();
 
-        String normalizedSymbol =
-                trend.symbol().trim().toUpperCase(Locale.ROOT);
+        String normalizedSymbol = normalizeSymbol(trend.symbol());
 
         String normalizedTimeframe =
                 normalizeTimeframe(trend.timeframe());
@@ -82,10 +93,10 @@ public class SupportResistanceService {
         BigDecimal latestPrice = trend.latestClose();
 
         PriceLevel nearestSupport =
-                findNearestBelow(supportLevels, latestPrice);
+                findNearestSupport(supportLevels, latestPrice);
 
         PriceLevel nearestResistance =
-                findNearestAbove(resistanceLevels, latestPrice);
+                findNearestResistance(resistanceLevels, latestPrice);
 
         return new SupportResistanceResult(
                 normalizedSymbol,
@@ -95,15 +106,18 @@ public class SupportResistanceService {
                 nearestSupport,
                 nearestResistance,
                 trend.candlesAnalyzed(),
-                trend.latestClose(),
+                latestPrice,
                 trend.latestCandleTime(),
                 OffsetDateTime.now()
         );
     }
 
-    /**
-     * Builds support from swing lows and resistance from swing highs.
-     * Nearby swing prices are grouped into one price zone.
+    /*
+     * Builds support from swing lows
+     * and resistance from swing highs.
+     *
+     * Swing points are already detected and classified
+     * by MarketTrendService.
      */
     private List<PriceLevel> buildLevels(
             List<MarketTrendService.SwingPoint> swingPoints,
@@ -112,48 +126,68 @@ public class SupportResistanceService {
         List<BigDecimal> prices = new ArrayList<>();
 
         String requiredSwingType =
-                levelType == LevelType.SUPPORT ? "LOW" : "HIGH";
+                levelType == LevelType.SUPPORT
+                        ? "LOW"
+                        : "HIGH";
 
         for (MarketTrendService.SwingPoint point : swingPoints) {
 
-            if (requiredSwingType.equals(point.type())
-                    && point.price() != null) {
+            if (point == null
+                    || point.price() == null
+                    || point.price().signum() <= 0
+                    || point.type() == null) {
+                continue;
+            }
 
+            if (requiredSwingType.equalsIgnoreCase(point.type())) {
                 prices.add(point.price());
             }
         }
 
         prices.sort(Comparator.naturalOrder());
 
-        List<PriceLevel> levels = new ArrayList<>();
-
         if (prices.isEmpty()) {
-            return levels;
+            return List.of();
         }
 
+        List<PriceLevel> levels = new ArrayList<>();
         List<BigDecimal> cluster = new ArrayList<>();
+
         cluster.add(prices.get(0));
+
+        /*
+         * Compare each new price with the first price
+         * in the current cluster, not the previous price.
+         */
+        BigDecimal clusterAnchor = prices.get(0);
 
         for (int i = 1; i < prices.size(); i++) {
 
             BigDecimal current = prices.get(i);
-            BigDecimal previous = cluster.get(cluster.size() - 1);
 
-            if (isWithinTolerance(previous, current)) {
+            if (isWithinTolerance(clusterAnchor, current)) {
                 cluster.add(current);
             } else {
                 levels.add(createLevel(levelType, cluster));
 
                 cluster = new ArrayList<>();
                 cluster.add(current);
+
+                clusterAnchor = current;
             }
         }
 
         levels.add(createLevel(levelType, cluster));
 
-        return levels;
+        return List.copyOf(levels);
     }
 
+    /*
+     * Creates a price zone from clustered swing points.
+     *
+     * Touches represents the number of swing points
+     * grouped into this zone.
+     */
     private PriceLevel createLevel(
             LevelType type,
             List<BigDecimal> prices) {
@@ -169,9 +203,9 @@ public class SupportResistanceService {
         BigDecimal total = prices.stream()
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        BigDecimal average = total.divide(
+        BigDecimal averagePrice = total.divide(
                 BigDecimal.valueOf(prices.size()),
-                8,
+                PRICE_SCALE,
                 RoundingMode.HALF_UP
         );
 
@@ -179,70 +213,127 @@ public class SupportResistanceService {
                 type,
                 lowerPrice,
                 upperPrice,
-                average,
+                averagePrice,
                 prices.size()
         );
     }
 
+    /*
+     * Limits the total width of a cluster.
+     *
+     * Example:
+     * 3700, 3703, 3706, 3709
+     *
+     * The cluster cannot keep expanding simply because
+     * each consecutive price is close to the previous one.
+     */
     private boolean isWithinTolerance(
-            BigDecimal first,
-            BigDecimal second) {
+            BigDecimal anchor,
+            BigDecimal current) {
 
-        BigDecimal difference =
-                second.subtract(first).abs();
-
-        BigDecimal reference =
-                first.abs().max(second.abs());
-
-        if (reference.compareTo(BigDecimal.ZERO) == 0) {
-            return difference.compareTo(BigDecimal.ZERO) == 0;
+        if (anchor == null || current == null) {
+            return false;
         }
 
-        BigDecimal tolerance = reference
+        BigDecimal difference =
+                current.subtract(anchor).abs();
+
+        BigDecimal tolerance = anchor
+                .abs()
                 .multiply(BigDecimal.valueOf(LEVEL_TOLERANCE_BPS))
                 .divide(
-                        BigDecimal.valueOf(10_000),
-                        8,
+                        BASIS_POINTS,
+                        PRICE_SCALE,
                         RoundingMode.HALF_UP
                 );
 
         return difference.compareTo(tolerance) <= 0;
     }
 
-    /**
-     * Finds the closest support zone below the latest price.
+    /*
+     * Finds the nearest support zone.
+     *
+     * A support zone is relevant when:
+     * - It is below the current price, or
+     * - The current price is inside the zone.
+     *
+     * A zone containing the current price has distance zero.
      */
-    private PriceLevel findNearestBelow(
+    private PriceLevel findNearestSupport(
             List<PriceLevel> levels,
             BigDecimal latestPrice) {
 
-        if (latestPrice == null) {
+        if (levels == null || levels.isEmpty()
+                || latestPrice == null) {
             return null;
         }
 
         return levels.stream()
                 .filter(level ->
-                        level.upperPrice().compareTo(latestPrice) < 0)
-                .max(Comparator.comparing(PriceLevel::upperPrice))
+                        level.lowerPrice().compareTo(latestPrice) <= 0)
+                .min(Comparator.comparing(
+                        level -> supportDistance(level, latestPrice)
+                ))
                 .orElse(null);
     }
 
-    /**
-     * Finds the closest resistance zone above the latest price.
+    /*
+     * Finds the nearest resistance zone.
+     *
+     * A resistance zone is relevant when:
+     * - It is above the current price, or
+     * - The current price is inside the zone.
+     *
+     * A zone containing the current price has distance zero.
      */
-    private PriceLevel findNearestAbove(
+    private PriceLevel findNearestResistance(
             List<PriceLevel> levels,
             BigDecimal latestPrice) {
 
-        if (latestPrice == null) {
+        if (levels == null || levels.isEmpty()
+                || latestPrice == null) {
             return null;
         }
 
         return levels.stream()
                 .filter(level ->
-                        level.lowerPrice().compareTo(latestPrice) > 0)
-                .min(Comparator.comparing(PriceLevel::lowerPrice))
+                        level.upperPrice().compareTo(latestPrice) >= 0)
+                .min(Comparator.comparing(
+                        level -> resistanceDistance(level, latestPrice)
+                ))
                 .orElse(null);
+    }
+
+    private BigDecimal supportDistance(
+            PriceLevel level,
+            BigDecimal latestPrice) {
+
+        if (level.upperPrice().compareTo(latestPrice) >= 0) {
+            return BigDecimal.ZERO;
+        }
+
+        return latestPrice.subtract(level.upperPrice());
+    }
+
+    private BigDecimal resistanceDistance(
+            PriceLevel level,
+            BigDecimal latestPrice) {
+
+        if (level.lowerPrice().compareTo(latestPrice) <= 0) {
+            return BigDecimal.ZERO;
+        }
+
+        return level.lowerPrice().subtract(latestPrice);
+    }
+
+    private String normalizeSymbol(String symbol) {
+
+        if (symbol == null || symbol.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Instrument symbol is required.");
+        }
+
+        return symbol.trim().toUpperCase(Locale.ROOT);
     }
 
     private String normalizeTimeframe(String timeframe) {

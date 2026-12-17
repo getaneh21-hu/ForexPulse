@@ -87,8 +87,8 @@ public class ForexPulseForecastingEngine {
     /**
      * Performs price-action analysis for one timeframe.
      *
-     * MarketTrendService is the authoritative source
-     * for swings, structure, BOS and market direction.
+     * Creates exactly one MarketAnalysisContext.
+     * All analysis services reuse that same context.
      */
     public TimeframeForecast analyzeTimeframe(
             String symbol,
@@ -97,47 +97,33 @@ public class ForexPulseForecastingEngine {
         String normalizedSymbol = normalizeSymbol(symbol);
         String normalizedTimeframe = normalizeTimeframe(timeframe);
 
-        MarketTrendService.TrendResult trend =
-                marketTrendService.analyze(
+        // One authoritative market analysis and candle retrieval.
+        MarketTrendService.MarketAnalysisContext context =
+                marketTrendService.analyzeContext(
                         normalizedSymbol,
                         normalizedTimeframe
                 );
+
+        // Reuse the same context in every analysis service.
+        MarketTrendService.TrendResult trend = context.trend();
 
         SupportResistanceService.SupportResistanceResult supportResistance =
-                supportResistanceService.analyze(
-                        normalizedSymbol,
-                        normalizedTimeframe
-                );
+                supportResistanceService.analyze(context);
 
         LiquidityAnalysisService.LiquidityResult liquidity =
-                liquidityAnalysisService.analyze(
-                        normalizedSymbol,
-                        normalizedTimeframe
-                );
+                liquidityAnalysisService.analyze(context);
 
         PullbackAnalysisService.PullbackResult pullback =
-                pullbackAnalysisService.analyze(
-                        normalizedSymbol,
-                        normalizedTimeframe
-                );
+                pullbackAnalysisService.analyze(context);
 
         FlipDetectionService.FlipResult flip =
-                flipDetectionService.analyze(
-                        normalizedSymbol,
-                        normalizedTimeframe
-                );
+                flipDetectionService.analyze(context);
 
         ShiftDetectionService.ShiftResult shift =
-                shiftDetectionService.analyze(
-                        normalizedSymbol,
-                        normalizedTimeframe
-                );
+                shiftDetectionService.analyze(context);
 
         FakeoutDetectionService.FakeoutResult fakeout =
-                fakeoutDetectionService.analyze(
-                        normalizedSymbol,
-                        normalizedTimeframe
-                );
+                fakeoutDetectionService.analyze(context);
 
         String direction = determineDirection(trend);
 
@@ -157,7 +143,7 @@ public class ForexPulseForecastingEngine {
     }
 
     /**
-     * Uses MarketTrendService as the single authoritative
+     * MarketTrendService remains the single authoritative
      * source of directional bias.
      *
      * Flip, shift and fakeout remain supporting evidence.
@@ -221,7 +207,8 @@ public class ForexPulseForecastingEngine {
      * BUY/SELL requires matching timeframe directions
      * and validated probability >= 75%.
      *
-     * Probability remains null until validation exists.
+     * Probability remains null until a validated
+     * probability model is implemented.
      */
     private ForecastPair combine(
             String strategy,

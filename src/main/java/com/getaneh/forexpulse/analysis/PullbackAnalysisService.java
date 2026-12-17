@@ -1,21 +1,14 @@
 
 package com.getaneh.forexpulse.analysis;
 
-import com.getaneh.forexpulse.entity.Instrument;
 import com.getaneh.forexpulse.entity.MarketPrice;
-import com.getaneh.forexpulse.exception.ResourceNotFoundException;
-import com.getaneh.forexpulse.repository.InstrumentRepository;
-import com.getaneh.forexpulse.repository.MarketPriceRepository;
 
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.DayOfWeek;
 import java.time.OffsetDateTime;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -24,9 +17,6 @@ import java.util.Locale;
 @Service
 @Transactional(readOnly = true)
 public class PullbackAnalysisService {
-
-    private static final ZoneId MARKET_ZONE =
-            ZoneId.of("America/New_York");
 
     private static final int CANDLE_LIMIT = 40;
     private static final int MINIMUM_CANDLES = 12;
@@ -37,22 +27,26 @@ public class PullbackAnalysisService {
 
     private final MarketTrendService marketTrendService;
     private final SupportResistanceService supportResistanceService;
-    private final InstrumentRepository instrumentRepository;
-    private final MarketPriceRepository marketPriceRepository;
 
     public PullbackAnalysisService(
             MarketTrendService marketTrendService,
-            SupportResistanceService supportResistanceService,
-            InstrumentRepository instrumentRepository,
-            MarketPriceRepository marketPriceRepository) {
+            SupportResistanceService supportResistanceService) {
 
         this.marketTrendService = marketTrendService;
         this.supportResistanceService = supportResistanceService;
-        this.instrumentRepository = instrumentRepository;
-        this.marketPriceRepository = marketPriceRepository;
     }
 
+    /**
+     * Compatibility entry point.
+     * Creates one shared market analysis context.
+     */
     public PullbackResult analyze(String symbol, String timeframe) {
+
+        if (symbol == null || timeframe == null) {
+            throw new IllegalArgumentException(
+                    "Symbol and timeframe are required."
+            );
+        }
 
         String normalizedSymbol =
                 symbol.trim().toUpperCase(Locale.ROOT);
@@ -60,24 +54,45 @@ public class PullbackAnalysisService {
         String normalizedTimeframe =
                 timeframe.trim().toUpperCase(Locale.ROOT);
 
-        MarketTrendService.TrendResult trend =
-                marketTrendService.analyze(
+        MarketTrendService.MarketAnalysisContext context =
+                marketTrendService.analyzeContext(
                         normalizedSymbol,
                         normalizedTimeframe
                 );
 
-        SupportResistanceService.SupportResistanceResult levels =
-                supportResistanceService.analyze(
-                        normalizedSymbol,
-                        normalizedTimeframe
-                );
+        return analyze(context);
+    }
+
+    /**
+     * Analyzes pullbacks using an existing market analysis context.
+     *
+     * Reuses:
+     * - Existing market trend
+     * - Existing candles
+     * - Existing support/resistance analysis
+     *
+     * Does not independently retrieve candles.
+     */
+    public PullbackResult analyze(
+            MarketTrendService.MarketAnalysisContext context) {
+
+        if (context == null || context.trend() == null) {
+            throw new IllegalArgumentException(
+                    "Market analysis context and trend are required."
+            );
+        }
+
+        MarketTrendService.TrendResult trend = context.trend();
+
+        String symbol = trend.symbol();
+        String timeframe = trend.timeframe();
 
         BigDecimal latestClose = trend.latestClose();
 
         if (latestClose == null || trend.latestCandleTime() == null) {
             return result(
-                    normalizedSymbol,
-                    normalizedTimeframe,
+                    symbol,
+                    timeframe,
                     false,
                     "NEUTRAL",
                     "INSUFFICIENT_DATA",
@@ -90,9 +105,10 @@ public class PullbackAnalysisService {
 
         if (!"BULLISH".equals(direction)
                 && !"BEARISH".equals(direction)) {
+
             return result(
-                    normalizedSymbol,
-                    normalizedTimeframe,
+                    symbol,
+                    timeframe,
                     false,
                     "NEUTRAL",
                     "NO_CLEAR_MARKET_TREND",
@@ -101,26 +117,17 @@ public class PullbackAnalysisService {
             );
         }
 
-        Instrument instrument = instrumentRepository
-                .findBySymbolIgnoreCase(normalizedSymbol)
-                .orElseThrow(() ->
-                        new ResourceNotFoundException(
-                                "Instrument not found: " + normalizedSymbol
-                        )
-                );
+        boolean bullish = "BULLISH".equals(direction);
 
-        List<MarketPrice> candles =
-                marketPriceRepository.findCompletedCandles(
-                        instrument,
-                        normalizedTimeframe,
-                        trend.latestCandleTime(),
-                        PageRequest.of(0, CANDLE_LIMIT)
-                );
+        List<MarketPrice> candlesNewestFirst =
+                context.candlesNewestFirst();
 
-        if (candles == null || candles.size() < MINIMUM_CANDLES) {
+        if (candlesNewestFirst == null
+                || candlesNewestFirst.size() < MINIMUM_CANDLES) {
+
             return result(
-                    normalizedSymbol,
-                    normalizedTimeframe,
+                    symbol,
+                    timeframe,
                     false,
                     direction,
                     "INSUFFICIENT_CANDLE_HISTORY",
@@ -129,46 +136,56 @@ public class PullbackAnalysisService {
             );
         }
 
-        List<MarketPrice> chronologicalCandles =
-                new ArrayList<>(candles);
+        /*
+         * Preserve the original 40-candle analysis limit.
+         * Context candles are newest first.
+         */
+        int candleCount = Math.min(
+                candlesNewestFirst.size(),
+                CANDLE_LIMIT
+        );
 
-        chronologicalCandles.removeIf(this::isWeekend);
-        Collections.reverse(chronologicalCandles);
+        List<MarketPrice> candles =
+                new ArrayList<>(
+                        candlesNewestFirst.subList(0, candleCount)
+                );
 
-        if (chronologicalCandles.size() < MINIMUM_CANDLES) {
+        Collections.reverse(candles);
+
+        if (candles.size() < MINIMUM_CANDLES) {
             return result(
-                    normalizedSymbol,
-                    normalizedTimeframe,
+                    symbol,
+                    timeframe,
                     false,
                     direction,
-                    "INSUFFICIENT_WEEKDAY_CANDLES",
+                    "INSUFFICIENT_CANDLE_HISTORY",
                     null,
                     latestClose
             );
         }
 
-        int lastIndex = chronologicalCandles.size() - 1;
+        int lastIndex = candles.size() - 1;
 
-        MarketPrice latest = chronologicalCandles.get(lastIndex);
-
-        boolean bullish = "BULLISH".equals(direction);
+        MarketPrice latestCandle = candles.get(lastIndex);
 
         /*
-         * A continuation candle moves in the original trend direction.
-         * Otherwise, the latest candle may still belong to the retracement.
+         * The latest candle may be the continuation candle,
+         * or the retracement may still be in progress.
          */
         boolean latestIsContinuation =
                 bullish
-                        ? isBullishCandle(latest)
-                        : isBearishCandle(latest);
+                        ? isBullishCandle(latestCandle)
+                        : isBearishCandle(latestCandle);
 
         int pullbackEndIndex =
-                latestIsContinuation ? lastIndex - 1 : lastIndex;
+                latestIsContinuation
+                        ? lastIndex - 1
+                        : lastIndex;
 
         if (pullbackEndIndex < 1) {
             return result(
-                    normalizedSymbol,
-                    normalizedTimeframe,
+                    symbol,
+                    timeframe,
                     false,
                     direction,
                     "NO_RETRACEMENT_CANDLES",
@@ -178,14 +195,15 @@ public class PullbackAnalysisService {
         }
 
         /*
-         * Find consecutive candles moving against the trend.
+         * Find the latest consecutive sequence of candles
+         * moving against the prevailing trend.
          */
         int pullbackStartIndex = pullbackEndIndex;
 
         while (pullbackStartIndex >= 0) {
 
             MarketPrice candle =
-                    chronologicalCandles.get(pullbackStartIndex);
+                    candles.get(pullbackStartIndex);
 
             boolean opposing =
                     bullish
@@ -204,10 +222,12 @@ public class PullbackAnalysisService {
         int pullbackCandleCount =
                 pullbackEndIndex - pullbackStartIndex + 1;
 
-        if (pullbackCandleCount < 1 || pullbackStartIndex < 1) {
+        if (pullbackCandleCount < 1
+                || pullbackStartIndex < 1) {
+
             return result(
-                    normalizedSymbol,
-                    normalizedTimeframe,
+                    symbol,
+                    timeframe,
                     false,
                     direction,
                     "NO_CLEAR_OPPOSING_RETRACEMENT",
@@ -217,34 +237,17 @@ public class PullbackAnalysisService {
         }
 
         /*
-         * Confirm that a trend-direction impulse preceded the pullback.
+         * Confirm that a trend-direction impulse preceded
+         * the opposing retracement.
          */
-        boolean impulseFound = false;
+        if (!hasPrecedingTrendImpulse(
+                candles,
+                pullbackStartIndex,
+                bullish)) {
 
-        int impulseStart =
-                Math.max(0, pullbackStartIndex - 3);
-
-        for (int i = pullbackStartIndex - 1;
-             i >= impulseStart;
-             i--) {
-
-            MarketPrice candle = chronologicalCandles.get(i);
-
-            if (bullish && isBullishCandle(candle)) {
-                impulseFound = true;
-                break;
-            }
-
-            if (!bullish && isBearishCandle(candle)) {
-                impulseFound = true;
-                break;
-            }
-        }
-
-        if (!impulseFound) {
             return result(
-                    normalizedSymbol,
-                    normalizedTimeframe,
+                    symbol,
+                    timeframe,
                     false,
                     direction,
                     "NO_PRECEDING_TREND_IMPULSE",
@@ -254,35 +257,18 @@ public class PullbackAnalysisService {
         }
 
         /*
-         * Bullish: retracement wick must break the previous candle's low.
-         * Bearish: retracement wick must break the previous candle's high.
+         * Require the retracement to take the previous
+         * candle's opposing wick extreme.
          */
-        boolean wickBreakFound = false;
+        if (!hasRetracementWickBreak(
+                candles,
+                pullbackStartIndex,
+                pullbackEndIndex,
+                bullish)) {
 
-        for (int i = pullbackStartIndex;
-             i <= pullbackEndIndex;
-             i++) {
-
-            MarketPrice current = chronologicalCandles.get(i);
-            MarketPrice previous = chronologicalCandles.get(i - 1);
-
-            if (bullish
-                    && current.getLow().compareTo(
-                            previous.getLow()) < 0) {
-                wickBreakFound = true;
-            }
-
-            if (!bullish
-                    && current.getHigh().compareTo(
-                            previous.getHigh()) > 0) {
-                wickBreakFound = true;
-            }
-        }
-
-        if (!wickBreakFound) {
             return result(
-                    normalizedSymbol,
-                    normalizedTimeframe,
+                    symbol,
+                    timeframe,
                     false,
                     direction,
                     "NO_PREVIOUS_CANDLE_WICK_BREAK",
@@ -292,48 +278,28 @@ public class PullbackAnalysisService {
         }
 
         /*
-         * Reject unusually large candles moving against the trend.
+         * Reject unusually large candles moving against
+         * the prevailing trend.
          */
-        for (int i = pullbackStartIndex;
-             i <= pullbackEndIndex;
-             i++) {
+        if (containsUnusuallyLargeOpposingCandle(
+                candles,
+                pullbackStartIndex,
+                pullbackEndIndex)) {
 
-            BigDecimal averageRange =
-                    calculateAverageRange(
-                            chronologicalCandles,
-                            i,
-                            RANGE_LOOKBACK
-                    );
-
-            if (averageRange == null
-                    || averageRange.compareTo(BigDecimal.ZERO) <= 0) {
-                continue;
-            }
-
-            MarketPrice candle = chronologicalCandles.get(i);
-
-            BigDecimal candleRange =
-                    candle.getHigh().subtract(candle.getLow());
-
-            BigDecimal maximumRange =
-                    averageRange.multiply(LARGE_CANDLE_MULTIPLIER);
-
-            if (candleRange.compareTo(maximumRange) > 0) {
-                return result(
-                        normalizedSymbol,
-                        normalizedTimeframe,
-                        false,
-                        direction,
-                        "INVALIDATED_BY_UNUSUALLY_LARGE_OPPOSING_CANDLE",
-                        null,
-                        latestClose
-                );
-            }
+            return result(
+                    symbol,
+                    timeframe,
+                    false,
+                    direction,
+                    "INVALIDATED_BY_UNUSUALLY_LARGE_OPPOSING_CANDLE",
+                    null,
+                    latestClose
+            );
         }
 
         /*
-         * Reject a retracement that closes beyond the latest
-         * confirmed swing against the prevailing trend.
+         * Reject a retracement that closes beyond the
+         * latest confirmed swing against the prevailing trend.
          */
         if (bullish
                 && trend.latestSwingLow() != null
@@ -341,8 +307,8 @@ public class PullbackAnalysisService {
                         trend.latestSwingLow().price()) < 0) {
 
             return result(
-                    normalizedSymbol,
-                    normalizedTimeframe,
+                    symbol,
+                    timeframe,
                     false,
                     direction,
                     "INVALIDATED_BY_BEARISH_STRUCTURE_BREAK",
@@ -357,8 +323,8 @@ public class PullbackAnalysisService {
                         trend.latestSwingHigh().price()) > 0) {
 
             return result(
-                    normalizedSymbol,
-                    normalizedTimeframe,
+                    symbol,
+                    timeframe,
                     false,
                     direction,
                     "INVALIDATED_BY_BULLISH_STRUCTURE_BREAK",
@@ -368,26 +334,42 @@ public class PullbackAnalysisService {
         }
 
         /*
-         * The retracement must interact with a relevant
-         * support or resistance zone.
+         * A bullish pullback must interact with support.
+         * A bearish pullback must interact with resistance.
          */
+        SupportResistanceService.SupportResistanceResult levels =
+                supportResistanceService.analyze(context);
+
+        if (levels == null) {
+            return result(
+                    symbol,
+                    timeframe,
+                    false,
+                    direction,
+                    "SUPPORT_RESISTANCE_UNAVAILABLE",
+                    null,
+                    latestClose
+            );
+        }
+
         List<SupportResistanceService.PriceLevel> relevantLevels =
                 bullish
                         ? levels.supportLevels()
                         : levels.resistanceLevels();
 
         SupportResistanceService.PriceLevel selectedLevel =
-                findIntersectingLevel(
+                findBestIntersectingLevel(
                         relevantLevels,
-                        chronologicalCandles,
+                        candles,
                         pullbackStartIndex,
-                        pullbackEndIndex
+                        pullbackEndIndex,
+                        bullish
                 );
 
         if (selectedLevel == null) {
             return result(
-                    normalizedSymbol,
-                    normalizedTimeframe,
+                    symbol,
+                    timeframe,
                     false,
                     direction,
                     "RETRACEMENT_WITHOUT_RELEVANT_SUPPORT_RESISTANCE",
@@ -397,14 +379,15 @@ public class PullbackAnalysisService {
         }
 
         /*
-         * A retracement is not confirmed until a candle
-         * resumes the original direction and closes beyond
-         * the previous candle's opposite extreme.
+         * The pullback has interacted with a relevant zone,
+         * but the latest candle has not resumed the trend.
+         *
+         * This is a potential pullback, not a confirmed one.
          */
         if (!latestIsContinuation) {
             return result(
-                    normalizedSymbol,
-                    normalizedTimeframe,
+                    symbol,
+                    timeframe,
                     true,
                     direction,
                     "POTENTIAL_PULLBACK_RETRACEMENT_IN_PROGRESS",
@@ -413,20 +396,50 @@ public class PullbackAnalysisService {
             );
         }
 
-        MarketPrice previous =
-                chronologicalCandles.get(lastIndex - 1);
+        /*
+         * Require price to close back beyond the relevant
+         * zone in the direction of the prevailing trend.
+         *
+         * Bullish: close above support's upper boundary.
+         * Bearish: close below resistance's lower boundary.
+         */
+        boolean zoneRejectionConfirmed =
+                bullish
+                        ? latestClose.compareTo(
+                                selectedLevel.upperPrice()) > 0
+                        : latestClose.compareTo(
+                                selectedLevel.lowerPrice()) < 0;
+
+        if (!zoneRejectionConfirmed) {
+            return result(
+                    symbol,
+                    timeframe,
+                    false,
+                    direction,
+                    "PULLBACK_LEVEL_REJECTION_NOT_CONFIRMED",
+                    selectedLevel,
+                    latestClose
+            );
+        }
+
+        /*
+         * Require a structural continuation close beyond
+         * the previous candle's opposing extreme.
+         */
+        MarketPrice previousCandle =
+                candles.get(lastIndex - 1);
 
         boolean continuationConfirmed =
                 bullish
                         ? latestClose.compareTo(
-                                previous.getHigh()) > 0
+                                previousCandle.getHigh()) > 0
                         : latestClose.compareTo(
-                                previous.getLow()) < 0;
+                                previousCandle.getLow()) < 0;
 
         if (!continuationConfirmed) {
             return result(
-                    normalizedSymbol,
-                    normalizedTimeframe,
+                    symbol,
+                    timeframe,
                     true,
                     direction,
                     "PULLBACK_VALIDATING_CONTINUATION_NOT_CONFIRMED",
@@ -435,9 +448,12 @@ public class PullbackAnalysisService {
             );
         }
 
+        /*
+         * Both level rejection and continuation are confirmed.
+         */
         return result(
-                normalizedSymbol,
-                normalizedTimeframe,
+                symbol,
+                timeframe,
                 true,
                 direction,
                 bullish
@@ -448,17 +464,156 @@ public class PullbackAnalysisService {
         );
     }
 
-    private SupportResistanceService.PriceLevel findIntersectingLevel(
-            List<SupportResistanceService.PriceLevel> levels,
+    /**
+     * Checks for a preceding impulse in the original trend direction.
+     */
+    private boolean hasPrecedingTrendImpulse(
+            List<MarketPrice> candles,
+            int pullbackStartIndex,
+            boolean bullish) {
+
+        int impulseStart =
+                Math.max(0, pullbackStartIndex - 3);
+
+        for (int i = pullbackStartIndex - 1;
+             i >= impulseStart;
+             i--) {
+
+            MarketPrice candle = candles.get(i);
+
+            if (bullish && isBullishCandle(candle)) {
+                return true;
+            }
+
+            if (!bullish && isBearishCandle(candle)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Checks whether the retracement breaks a previous candle's
+     * opposing wick extreme.
+     */
+    private boolean hasRetracementWickBreak(
+            List<MarketPrice> candles,
+            int startIndex,
+            int endIndex,
+            boolean bullish) {
+
+        for (int i = startIndex; i <= endIndex; i++) {
+
+            MarketPrice current = candles.get(i);
+            MarketPrice previous = candles.get(i - 1);
+
+            if (bullish
+                    && current.getLow().compareTo(
+                            previous.getLow()) < 0) {
+
+                return true;
+            }
+
+            if (!bullish
+                    && current.getHigh().compareTo(
+                            previous.getHigh()) > 0) {
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Rejects exceptionally large opposing candles.
+     */
+    private boolean containsUnusuallyLargeOpposingCandle(
             List<MarketPrice> candles,
             int startIndex,
             int endIndex) {
+
+        for (int i = startIndex; i <= endIndex; i++) {
+
+            BigDecimal averageRange =
+                    calculateAverageRange(
+                            candles,
+                            i,
+                            RANGE_LOOKBACK
+                    );
+
+            if (averageRange == null
+                    || averageRange.compareTo(
+                            BigDecimal.ZERO) <= 0) {
+
+                continue;
+            }
+
+            MarketPrice candle = candles.get(i);
+
+            BigDecimal candleRange =
+                    candle.getHigh().subtract(candle.getLow());
+
+            BigDecimal maximumRange =
+                    averageRange.multiply(
+                            LARGE_CANDLE_MULTIPLIER
+                    );
+
+            if (candleRange.compareTo(maximumRange) > 0) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Selects the most recent relevant support/resistance interaction.
+     *
+     * If multiple levels are touched on the same candle,
+     * selects the level closest to the retracement extreme.
+     */
+    private SupportResistanceService.PriceLevel findBestIntersectingLevel(
+            List<SupportResistanceService.PriceLevel> levels,
+            List<MarketPrice> candles,
+            int startIndex,
+            int endIndex,
+            boolean bullish) {
 
         if (levels == null || levels.isEmpty()) {
             return null;
         }
 
+        SupportResistanceService.PriceLevel bestLevel = null;
+
+        int bestTouchIndex = -1;
+
+        BigDecimal bestDistance = null;
+
+        BigDecimal retracementExtreme =
+                findRetracementExtreme(
+                        candles,
+                        startIndex,
+                        endIndex,
+                        bullish
+                );
+
         for (SupportResistanceService.PriceLevel level : levels) {
+
+            if (level == null
+                    || level.lowerPrice() == null
+                    || level.upperPrice() == null
+                    || level.averagePrice() == null) {
+
+                continue;
+            }
+
+            if (level.lowerPrice().compareTo(
+                    level.upperPrice()) > 0) {
+
+                continue;
+            }
 
             for (int i = startIndex; i <= endIndex; i++) {
 
@@ -470,21 +625,84 @@ public class PullbackAnalysisService {
                                 && candle.getHigh().compareTo(
                                         level.lowerPrice()) >= 0;
 
-                if (intersects) {
-                    return level;
+                if (!intersects) {
+                    continue;
+                }
+
+                BigDecimal distance =
+                        level.averagePrice()
+                                .subtract(retracementExtreme)
+                                .abs();
+
+                boolean moreRecent =
+                        i > bestTouchIndex;
+
+                boolean betterTie =
+                        i == bestTouchIndex
+                                && (bestDistance == null
+                                || distance.compareTo(
+                                        bestDistance) < 0);
+
+                if (moreRecent || betterTie) {
+                    bestLevel = level;
+                    bestTouchIndex = i;
+                    bestDistance = distance;
                 }
             }
         }
 
-        return null;
+        return bestLevel;
     }
 
+    /**
+     * Finds the retracement extreme:
+     * - Bullish pullback: lowest low.
+     * - Bearish pullback: highest high.
+     */
+    private BigDecimal findRetracementExtreme(
+            List<MarketPrice> candles,
+            int startIndex,
+            int endIndex,
+            boolean bullish) {
+
+        BigDecimal extreme = null;
+
+        for (int i = startIndex; i <= endIndex; i++) {
+
+            MarketPrice candle = candles.get(i);
+
+            BigDecimal value =
+                    bullish
+                            ? candle.getLow()
+                            : candle.getHigh();
+
+            if (extreme == null) {
+                extreme = value;
+                continue;
+            }
+
+            if (bullish && value.compareTo(extreme) < 0) {
+                extreme = value;
+            }
+
+            if (!bullish && value.compareTo(extreme) > 0) {
+                extreme = value;
+            }
+        }
+
+        return extreme;
+    }
+
+    /**
+     * Calculates average candle range using earlier candles only.
+     */
     private BigDecimal calculateAverageRange(
             List<MarketPrice> candles,
             int beforeIndex,
             int lookback) {
 
         BigDecimal total = BigDecimal.ZERO;
+
         int count = 0;
 
         int start = Math.max(0, beforeIndex - lookback);
@@ -494,7 +712,9 @@ public class PullbackAnalysisService {
             MarketPrice candle = candles.get(i);
 
             total = total.add(
-                    candle.getHigh().subtract(candle.getLow())
+                    candle.getHigh().subtract(
+                            candle.getLow()
+                    )
             );
 
             count++;
@@ -519,16 +739,6 @@ public class PullbackAnalysisService {
     private boolean isBearishCandle(MarketPrice candle) {
         return candle.getClose().compareTo(
                 candle.getOpen()) < 0;
-    }
-
-    private boolean isWeekend(MarketPrice candle) {
-
-        DayOfWeek day = candle.getCandleTime()
-                .atZoneSameInstant(MARKET_ZONE)
-                .getDayOfWeek();
-
-        return day == DayOfWeek.SATURDAY
-                || day == DayOfWeek.SUNDAY;
     }
 
     private PullbackResult result(
