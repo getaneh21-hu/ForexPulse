@@ -20,7 +20,6 @@ public interface ForecastRepository extends JpaRepository<Forecast, Long> {
             String timeframe
     );
 
-    // Check whether a forecast was generated during the current cycle.
     boolean existsByInstrumentAndTimeframeAndGeneratedAtBetween(
             Instrument instrument,
             String timeframe,
@@ -28,9 +27,13 @@ public interface ForecastRepository extends JpaRepository<Forecast, Long> {
             OffsetDateTime end
     );
 
-    // Preserve evaluation functionality for future development.
     List<Forecast> findByInstrumentAndEvaluatedAtIsNullAndTargetTimeLessThanEqualAndReferencePriceIsNotNullOrderByTargetTimeAsc(
             Instrument instrument,
             OffsetDateTime now
+    );
+
+    // Retrieve completed Gold forecast evaluations.
+    List<Forecast> findByInstrumentAndEvaluatedAtIsNotNullOrderByEvaluatedAtDesc(
+            Instrument instrument
     );
 }

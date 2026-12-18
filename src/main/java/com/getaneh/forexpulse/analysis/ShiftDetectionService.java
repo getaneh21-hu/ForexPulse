@@ -17,6 +17,7 @@ import java.util.Locale;
 public class ShiftDetectionService {
 
     private static final int RECENT_CANDLE_WINDOW = 3;
+    private static final int MAX_REFERENCE_SWING_AGE_CANDLES = 20;
 
     private final MarketTrendService marketTrendService;
     private final LiquidityAnalysisService liquidityAnalysisService;
@@ -31,15 +32,10 @@ public class ShiftDetectionService {
 
     public ShiftResult analyze(String symbol, String timeframe) {
 
-        if (symbol == null || symbol.isBlank()) {
+        if (symbol == null || symbol.isBlank()
+                || timeframe == null || timeframe.isBlank()) {
             throw new IllegalArgumentException(
-                    "Instrument symbol is required."
-            );
-        }
-
-        if (timeframe == null || timeframe.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Timeframe is required."
+                    "Symbol and timeframe are required."
             );
         }
 
@@ -97,9 +93,29 @@ public class ShiftDetectionService {
             );
         }
 
-        List<MarketPrice> candles = getChronologicalCandles(context);
+        boolean bullishSweep =
+                sweep.direction()
+                        == LiquidityAnalysisService.SweepDirection.BULLISH;
 
-        if (candles.size() < RECENT_CANDLE_WINDOW) {
+        boolean bearishSweep =
+                sweep.direction()
+                        == LiquidityAnalysisService.SweepDirection.BEARISH;
+
+        if (!bullishSweep && !bearishSweep) {
+            return result(
+                    symbol, timeframe, false, "NEUTRAL",
+                    "UNSUPPORTED_LIQUIDITY_SWEEP_DIRECTION",
+                    sweep.sweptLevel()
+            );
+        }
+
+        List<MarketPrice> candles =
+                getChronologicalCandles(context);
+
+        List<MarketPrice> recentCandles =
+                getRecentCandles(candles);
+
+        if (recentCandles.size() < RECENT_CANDLE_WINDOW) {
             return result(
                     symbol, timeframe, false, "NEUTRAL",
                     "INSUFFICIENT_VALID_CANDLES",
@@ -107,14 +123,11 @@ public class ShiftDetectionService {
             );
         }
 
-        // Only the latest three valid candles can create a fresh Shift.
-        List<MarketPrice> recentCandles =
-                getRecentCandles(candles);
-
-        // The liquidity sweep must itself be recent.
         MarketPrice sweepCandle = recentCandles.stream()
                 .filter(candle ->
-                        candle.getCandleTime().isEqual(sweep.candleTime())
+                        candle.getCandleTime().isEqual(
+                                sweep.candleTime()
+                        )
                 )
                 .findFirst()
                 .orElse(null);
@@ -127,88 +140,20 @@ public class ShiftDetectionService {
             );
         }
 
-        String previousTrend =
-                normalizeTrendDirection(trend.direction());
-
-        if ("NEUTRAL".equals(previousTrend)) {
-            return result(
-                    symbol, timeframe, false, "NEUTRAL",
-                    "NO_CLEAR_PREVIOUS_TREND",
-                    sweep.sweptLevel()
-            );
-        }
-
-        String sweepDirection = sweep.direction().name();
-
-        boolean bullishPreviousTrend =
-                "BULLISH".equals(previousTrend);
-
-        boolean oppositeSweep =
-                (bullishPreviousTrend && "BEARISH".equals(sweepDirection))
-                || (!bullishPreviousTrend && "BULLISH".equals(sweepDirection));
-
-        if (!oppositeSweep) {
-            return result(
-                    symbol, timeframe, false, "NEUTRAL",
-                    "SWEEP_NOT_AGAINST_PREVIOUS_TREND",
-                    sweep.sweptLevel()
-            );
-        }
-
-        MarketTrendService.SwingPoint referenceSwing =
-                bullishPreviousTrend
-                        ? trend.latestSwingLow()
-                        : trend.latestSwingHigh();
-
-        if (referenceSwing == null
-                || referenceSwing.price() == null
-                || referenceSwing.candleTime() == null) {
-
-            return result(
-                    symbol, timeframe, false, "NEUTRAL",
-                    "NO_CONFIRMED_OPPOSITE_SWING_FOR_SHIFT",
-                    sweep.sweptLevel()
-            );
-        }
-
-        if (!referenceSwing.candleTime().isBefore(sweep.candleTime())) {
-            return result(
-                    symbol, timeframe, false, "NEUTRAL",
-                    "REFERENCE_SWING_DOES_NOT_PRECEDE_LIQUIDITY_SWEEP",
-                    referenceSwing.price()
-            );
-        }
-
         BigDecimal sweptLevel = sweep.sweptLevel();
 
         /*
-         * Bullish sweep:
-         * Low breaks below sell-side liquidity.
-         * Close reclaims above the level.
+         * First verify that the reported sweep actually happened.
          *
-         * Bearish sweep:
-         * High breaks above buy-side liquidity.
-         * Close reclaims below the level.
+         * Bullish:
+         * Price moves below sell-side liquidity and closes back above it.
+         *
+         * Bearish:
+         * Price moves above buy-side liquidity and closes back below it.
          */
-        boolean genuineSweep;
-        boolean reclaimedLevel;
-
-        if ("BULLISH".equals(sweepDirection)) {
-
-            genuineSweep =
-                    sweepCandle.getLow().compareTo(sweptLevel) < 0;
-
-            reclaimedLevel =
-                    sweepCandle.getClose().compareTo(sweptLevel) > 0;
-
-        } else {
-
-            genuineSweep =
-                    sweepCandle.getHigh().compareTo(sweptLevel) > 0;
-
-            reclaimedLevel =
-                    sweepCandle.getClose().compareTo(sweptLevel) < 0;
-        }
+        boolean genuineSweep = bullishSweep
+                ? sweepCandle.getLow().compareTo(sweptLevel) < 0
+                : sweepCandle.getHigh().compareTo(sweptLevel) > 0;
 
         if (!genuineSweep) {
             return result(
@@ -217,6 +162,10 @@ public class ShiftDetectionService {
                     sweptLevel
             );
         }
+
+        boolean reclaimedLevel = bullishSweep
+                ? sweepCandle.getClose().compareTo(sweptLevel) > 0
+                : sweepCandle.getClose().compareTo(sweptLevel) < 0;
 
         if (!reclaimedLevel) {
             return result(
@@ -227,27 +176,93 @@ public class ShiftDetectionService {
         }
 
         /*
-         * A bullish previous trend shifts bearish when a later
-         * candle closes below the confirmed swing low.
+         * Do not use the previous trend direction, BOS,
+         * or HH/HL/LH/LL classification.
          *
-         * A bearish previous trend shifts bullish when a later
-         * candle closes above the confirmed swing high.
+         * Bullish sweep requires a confirmed HIGH before the sweep.
+         * Bearish sweep requires a confirmed LOW before the sweep.
+         */
+        String requiredSwingType =
+                bullishSweep ? "HIGH" : "LOW";
+
+        List<MarketTrendService.SwingPoint> swingPoints =
+                getAvailableSwingPoints(context, requiredSwingType);
+
+        MarketTrendService.SwingPoint referenceSwing =
+                findReferenceSwing(
+                        swingPoints,
+                        requiredSwingType,
+                        sweep.candleTime()
+                );
+
+        if (referenceSwing == null) {
+            boolean referenceExists = swingPoints.stream()
+                    .anyMatch(point ->
+                            point.candleTime() != null
+                    );
+
+            return result(
+                    symbol, timeframe, false, "NEUTRAL",
+                    referenceExists
+                            ? "REFERENCE_SWING_DOES_NOT_PRECEDE_LIQUIDITY_SWEEP"
+                            : "NO_CONFIRMED_OPPOSITE_SWING_FOR_SHIFT",
+                    sweptLevel
+            );
+        }
+
+        /*
+         * Freshness is measured using completed candle positions,
+         * not wall-clock minutes. This works across 15M, 1H, 4H and 1D.
+         */
+        int referenceIndex = findCandleIndex(
+                candles,
+                referenceSwing.candleTime()
+        );
+
+        int sweepIndex = findCandleIndex(
+                candles,
+                sweep.candleTime()
+        );
+
+        if (referenceIndex < 0 || sweepIndex < 0
+                || sweepIndex <= referenceIndex) {
+            return result(
+                    symbol, timeframe, false, "NEUTRAL",
+                    "REFERENCE_SWING_NOT_FOUND_IN_CANDLE_HISTORY",
+                    referenceSwing.price()
+            );
+        }
+
+        int referenceAge = sweepIndex - referenceIndex;
+
+        if (referenceAge > MAX_REFERENCE_SWING_AGE_CANDLES) {
+            return result(
+                    symbol, timeframe, false, "NEUTRAL",
+                    "REFERENCE_SWING_TOO_OLD",
+                    referenceSwing.price()
+            );
+        }
+
+        /*
+         * Structural confirmation must happen after the sweep.
          *
-         * The structural break must also occur within the
-         * latest three valid candles.
+         * Bullish: a later candle closes above the reference HIGH.
+         * Bearish: a later candle closes below the reference LOW.
          */
         MarketPrice confirmingCandle = recentCandles.stream()
                 .filter(candle ->
-                        candle.getCandleTime().isAfter(sweep.candleTime())
+                        candle.getCandleTime().isAfter(
+                                sweep.candleTime()
+                        )
                 )
                 .filter(candle ->
-                        bullishPreviousTrend
+                        bullishSweep
                                 ? candle.getClose().compareTo(
                                         referenceSwing.price()
-                                ) < 0
+                                ) > 0
                                 : candle.getClose().compareTo(
                                         referenceSwing.price()
-                                ) > 0
+                                ) < 0
                 )
                 .findFirst()
                 .orElse(null);
@@ -261,8 +276,8 @@ public class ShiftDetectionService {
         }
 
         /*
-         * The structural break must remain valid through
-         * the latest completed candle.
+         * Reject the shift if a later completed candle closes
+         * back through the broken structural reference.
          */
         boolean breakInvalidated = recentCandles.stream()
                 .filter(candle ->
@@ -271,13 +286,13 @@ public class ShiftDetectionService {
                         )
                 )
                 .anyMatch(candle ->
-                        bullishPreviousTrend
+                        bullishSweep
                                 ? candle.getClose().compareTo(
                                         referenceSwing.price()
-                                ) >= 0
+                                ) <= 0
                                 : candle.getClose().compareTo(
                                         referenceSwing.price()
-                                ) <= 0
+                                ) >= 0
                 );
 
         if (breakInvalidated) {
@@ -289,7 +304,7 @@ public class ShiftDetectionService {
         }
 
         String shiftDirection =
-                bullishPreviousTrend ? "BEARISH" : "BULLISH";
+                bullishSweep ? "BULLISH" : "BEARISH";
 
         return result(
                 symbol,
@@ -299,6 +314,82 @@ public class ShiftDetectionService {
                 "STRUCTURAL_SHIFT_CONFIRMED_AFTER_OPPOSITE_LIQUIDITY_SWEEP_AND_SWING_BREAK",
                 referenceSwing.price()
         );
+    }
+
+    private List<MarketTrendService.SwingPoint> getAvailableSwingPoints(
+            MarketTrendService.MarketAnalysisContext context,
+            String requiredType) {
+
+        List<MarketTrendService.SwingPoint> points =
+                new ArrayList<>();
+
+        if (context.allSwingPoints() != null) {
+            points.addAll(context.allSwingPoints());
+        }
+
+        /*
+         * Compatibility fallback:
+         * Some existing callers populate the latest swing fields
+         * in TrendResult without populating allSwingPoints.
+         *
+         * These are structural price references only.
+         * No trend direction is read or used.
+         */
+        MarketTrendService.SwingPoint latestSwing =
+                "HIGH".equals(requiredType)
+                        ? context.trend().latestSwingHigh()
+                        : context.trend().latestSwingLow();
+
+        if (latestSwing != null) {
+            points.add(latestSwing);
+        }
+
+        return points.stream()
+                .filter(point -> point != null)
+                .filter(point -> point.type() != null)
+                .filter(point -> point.price() != null)
+                .filter(point -> point.candleTime() != null)
+                .filter(point ->
+                        requiredType.equalsIgnoreCase(point.type())
+                )
+                .distinct()
+                .toList();
+    }
+
+    private MarketTrendService.SwingPoint findReferenceSwing(
+            List<MarketTrendService.SwingPoint> swingPoints,
+            String requiredType,
+            OffsetDateTime sweepTime) {
+
+        if (swingPoints == null || swingPoints.isEmpty()
+                || sweepTime == null) {
+            return null;
+        }
+
+        return swingPoints.stream()
+                .filter(point ->
+                        requiredType.equalsIgnoreCase(point.type())
+                )
+                .filter(point ->
+                        point.candleTime().isBefore(sweepTime)
+                )
+                .max(Comparator.comparing(
+                        MarketTrendService.SwingPoint::candleTime
+                ))
+                .orElse(null);
+    }
+
+    private int findCandleIndex(
+            List<MarketPrice> candles,
+            OffsetDateTime candleTime) {
+
+        for (int i = 0; i < candles.size(); i++) {
+            if (candles.get(i).getCandleTime().isEqual(candleTime)) {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     private List<MarketPrice> getRecentCandles(
@@ -325,19 +416,6 @@ public class ShiftDetectionService {
                     "Market analysis context and trend are required."
             );
         }
-    }
-
-    private String normalizeTrendDirection(String direction) {
-
-        if (direction == null || direction.isBlank()) {
-            return "NEUTRAL";
-        }
-
-        return switch (direction.trim().toUpperCase(Locale.ROOT)) {
-            case "BULLISH", "BULLISH_BOS", "UP" -> "BULLISH";
-            case "BEARISH", "BEARISH_BOS", "DOWN" -> "BEARISH";
-            default -> "NEUTRAL";
-        };
     }
 
     private List<MarketPrice> getChronologicalCandles(

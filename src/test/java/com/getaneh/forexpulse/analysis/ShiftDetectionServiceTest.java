@@ -11,6 +11,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -51,7 +52,7 @@ class ShiftDetectionServiceTest {
     }
 
     @Test
-    void shouldConfirmBearishShiftAfterBullishTrendAndFreshBearishSweep() {
+    void shouldConfirmBearishShiftAfterFreshBearishSweep() {
 
         MarketTrendService.MarketAnalysisContext context =
                 bullishTrendContext(successfulBearishShiftCandles());
@@ -59,7 +60,10 @@ class ShiftDetectionServiceTest {
         ShiftDetectionService.ShiftResult result =
                 shiftDetectionService.analyze(
                         context,
-                        liquidity(SweepDirection.BEARISH, BASE.plusMinutes(1))
+                        liquidity(
+                                SweepDirection.BEARISH,
+                                BASE.plusMinutes(1)
+                        )
                 );
 
         assertTrue(result.detected());
@@ -72,7 +76,7 @@ class ShiftDetectionServiceTest {
     }
 
     @Test
-    void shouldConfirmBullishShiftAfterBearishTrendAndFreshBullishSweep() {
+    void shouldConfirmBullishShiftAfterFreshBullishSweep() {
 
         MarketTrendService.MarketAnalysisContext context =
                 bearishTrendContext(successfulBullishShiftCandles());
@@ -80,7 +84,10 @@ class ShiftDetectionServiceTest {
         ShiftDetectionService.ShiftResult result =
                 shiftDetectionService.analyze(
                         context,
-                        liquidity(SweepDirection.BULLISH, BASE.plusMinutes(1))
+                        liquidity(
+                                SweepDirection.BULLISH,
+                                BASE.plusMinutes(1)
+                        )
                 );
 
         assertTrue(
@@ -95,6 +102,49 @@ class ShiftDetectionServiceTest {
                 result.reason()
         );
         assertEquals(REFERENCE_HIGH, result.referenceLevel());
+    }
+
+    @Test
+    void shouldConfirmShiftWhenPreviousTrendIsNeutral() {
+
+        MarketTrendService.MarketAnalysisContext context =
+                trendContext(
+                        "NEUTRAL",
+                        swing("LOW", REFERENCE_LOW, BASE),
+                        swing("HIGH", REFERENCE_HIGH, BASE),
+                        successfulBearishShiftCandles()
+                );
+
+        ShiftDetectionService.ShiftResult result =
+                shiftDetectionService.analyze(
+                        context,
+                        liquidity(
+                                SweepDirection.BEARISH,
+                                BASE.plusMinutes(1)
+                        )
+                );
+
+        assertTrue(result.detected());
+        assertEquals("BEARISH", result.direction());
+    }
+
+    @Test
+    void shouldNotDependOnPreviousTrendDirection() {
+
+        MarketTrendService.MarketAnalysisContext context =
+                bullishTrendContext(successfulBullishShiftCandles());
+
+        ShiftDetectionService.ShiftResult result =
+                shiftDetectionService.analyze(
+                        context,
+                        liquidity(
+                                SweepDirection.BULLISH,
+                                BASE.plusMinutes(1)
+                        )
+                );
+
+        assertTrue(result.detected());
+        assertEquals("BULLISH", result.direction());
     }
 
     @Test
@@ -160,43 +210,6 @@ class ShiftDetectionServiceTest {
     }
 
     @Test
-    void shouldRejectWhenPreviousTrendIsNeutral() {
-
-        MarketTrendService.MarketAnalysisContext context =
-                trendContext(
-                        "NEUTRAL",
-                        swing("LOW", REFERENCE_LOW, BASE),
-                        swing("HIGH", REFERENCE_HIGH, BASE),
-                        successfulBearishShiftCandles()
-                );
-
-        ShiftDetectionService.ShiftResult result =
-                shiftDetectionService.analyze(
-                        context,
-                        liquidity(SweepDirection.BEARISH, BASE.plusMinutes(1))
-                );
-
-        assertFalse(result.detected());
-        assertEquals("NO_CLEAR_PREVIOUS_TREND", result.reason());
-    }
-
-    @Test
-    void shouldRejectSweepThatDoesNotOpposePreviousTrend() {
-
-        ShiftDetectionService.ShiftResult result =
-                shiftDetectionService.analyze(
-                        bullishTrendContext(successfulBearishShiftCandles()),
-                        liquidity(SweepDirection.BULLISH, BASE.plusMinutes(1))
-                );
-
-        assertFalse(result.detected());
-        assertEquals(
-                "SWEEP_NOT_AGAINST_PREVIOUS_TREND",
-                result.reason()
-        );
-    }
-
-    @Test
     void shouldRejectWhenRequiredReferenceSwingIsMissing() {
 
         MarketTrendService.MarketAnalysisContext context =
@@ -210,7 +223,10 @@ class ShiftDetectionServiceTest {
         ShiftDetectionService.ShiftResult result =
                 shiftDetectionService.analyze(
                         context,
-                        liquidity(SweepDirection.BEARISH, BASE.plusMinutes(1))
+                        liquidity(
+                                SweepDirection.BEARISH,
+                                BASE.plusMinutes(1)
+                        )
                 );
 
         assertFalse(result.detected());
@@ -223,10 +239,25 @@ class ShiftDetectionServiceTest {
     @Test
     void shouldRejectWhenReferenceSwingDoesNotPrecedeSweep() {
 
+        MarketTrendService.MarketAnalysisContext context =
+                trendContext(
+                        "BULLISH",
+                        swing(
+                                "LOW",
+                                REFERENCE_LOW,
+                                BASE.plusMinutes(1)
+                        ),
+                        swing("HIGH", REFERENCE_HIGH, BASE),
+                        successfulBearishShiftCandles()
+                );
+
         ShiftDetectionService.ShiftResult result =
                 shiftDetectionService.analyze(
-                        bullishTrendContext(successfulBearishShiftCandles()),
-                        liquidity(SweepDirection.BEARISH, BASE)
+                        context,
+                        liquidity(
+                                SweepDirection.BEARISH,
+                                BASE.plusMinutes(1)
+                        )
                 );
 
         assertFalse(result.detected());
@@ -234,6 +265,59 @@ class ShiftDetectionServiceTest {
                 "REFERENCE_SWING_DOES_NOT_PRECEDE_LIQUIDITY_SWEEP",
                 result.reason()
         );
+    }
+
+    @Test
+    void shouldRejectWhenReferenceSwingIsTooOld() {
+
+        List<MarketPrice> candles = new ArrayList<>();
+
+        for (int minute = 0; minute <= 22; minute++) {
+
+            if (minute == 21) {
+                // Bearish liquidity sweep:
+                // High exceeds 110 and close reclaims below 110.
+                candles.add(candle(
+                        minute,
+                        "108",
+                        "112",
+                        "107",
+                        "109"
+                ));
+            } else {
+                candles.add(candle(
+                        minute,
+                        "101",
+                        "105",
+                        "99",
+                        "102"
+                ));
+            }
+        }
+
+        MarketTrendService.MarketAnalysisContext context =
+                trendContext(
+                        "BULLISH",
+                        swing(
+                                "LOW",
+                                REFERENCE_LOW,
+                                BASE
+                        ),
+                        swing("HIGH", REFERENCE_HIGH, BASE),
+                        candles
+                );
+
+        ShiftDetectionService.ShiftResult result =
+                shiftDetectionService.analyze(
+                        context,
+                        liquidity(
+                                SweepDirection.BEARISH,
+                                BASE.plusMinutes(21)
+                        )
+                );
+
+        assertFalse(result.detected());
+        assertEquals("REFERENCE_SWING_TOO_OLD", result.reason());
     }
 
     @Test
@@ -247,7 +331,10 @@ class ShiftDetectionServiceTest {
         ShiftDetectionService.ShiftResult result =
                 shiftDetectionService.analyze(
                         bullishTrendContext(candles),
-                        liquidity(SweepDirection.BEARISH, BASE.plusMinutes(1))
+                        liquidity(
+                                SweepDirection.BEARISH,
+                                BASE.plusMinutes(1)
+                        )
                 );
 
         assertFalse(result.detected());
@@ -267,7 +354,10 @@ class ShiftDetectionServiceTest {
         ShiftDetectionService.ShiftResult result =
                 shiftDetectionService.analyze(
                         bullishTrendContext(candles),
-                        liquidity(SweepDirection.BEARISH, BASE)
+                        liquidity(
+                                SweepDirection.BEARISH,
+                                BASE
+                        )
                 );
 
         assertFalse(result.detected());
@@ -289,7 +379,10 @@ class ShiftDetectionServiceTest {
         ShiftDetectionService.ShiftResult result =
                 shiftDetectionService.analyze(
                         bullishTrendContext(candles),
-                        liquidity(SweepDirection.BEARISH, BASE.plusMinutes(1))
+                        liquidity(
+                                SweepDirection.BEARISH,
+                                BASE.plusMinutes(1)
+                        )
                 );
 
         assertFalse(result.detected());
@@ -311,7 +404,10 @@ class ShiftDetectionServiceTest {
         ShiftDetectionService.ShiftResult result =
                 shiftDetectionService.analyze(
                         bullishTrendContext(candles),
-                        liquidity(SweepDirection.BEARISH, BASE.plusMinutes(1))
+                        liquidity(
+                                SweepDirection.BEARISH,
+                                BASE.plusMinutes(1)
+                        )
                 );
 
         assertFalse(result.detected());
@@ -333,7 +429,10 @@ class ShiftDetectionServiceTest {
         ShiftDetectionService.ShiftResult result =
                 shiftDetectionService.analyze(
                         bullishTrendContext(candles),
-                        liquidity(SweepDirection.BEARISH, BASE.plusMinutes(1))
+                        liquidity(
+                                SweepDirection.BEARISH,
+                                BASE.plusMinutes(1)
+                        )
                 );
 
         assertFalse(result.detected());
@@ -356,7 +455,10 @@ class ShiftDetectionServiceTest {
         ShiftDetectionService.ShiftResult result =
                 shiftDetectionService.analyze(
                         bullishTrendContext(candles),
-                        liquidity(SweepDirection.BEARISH, BASE.plusMinutes(1))
+                        liquidity(
+                                SweepDirection.BEARISH,
+                                BASE.plusMinutes(1)
+                        )
                 );
 
         assertFalse(result.detected());
@@ -370,16 +472,19 @@ class ShiftDetectionServiceTest {
     void shouldRejectWhenStructuralBreakHappenedBeforeSweep() {
 
         List<MarketPrice> candles = List.of(
-                candle(0, "101", "105", "99", "102"),
-                candle(1, "102", "104", "97", "98"),
+                candle(3, "105", "108", "103", "105"),
                 candle(2, "108", "112", "107", "109"),
-                candle(3, "105", "108", "103", "105")
+                candle(1, "102", "104", "97", "98"),
+                candle(0, "101", "105", "99", "102")
         );
 
         ShiftDetectionService.ShiftResult result =
                 shiftDetectionService.analyze(
                         bullishTrendContext(candles),
-                        liquidity(SweepDirection.BEARISH, BASE.plusMinutes(2))
+                        liquidity(
+                                SweepDirection.BEARISH,
+                                BASE.plusMinutes(2)
+                        )
                 );
 
         assertFalse(result.detected());
@@ -402,7 +507,10 @@ class ShiftDetectionServiceTest {
         ShiftDetectionService.ShiftResult result =
                 shiftDetectionService.analyze(
                         bullishTrendContext(candles),
-                        liquidity(SweepDirection.BEARISH, BASE.plusMinutes(1))
+                        liquidity(
+                                SweepDirection.BEARISH,
+                                BASE.plusMinutes(1)
+                        )
                 );
 
         assertFalse(result.detected());
@@ -428,7 +536,10 @@ class ShiftDetectionServiceTest {
                 bullishTrendContext(successfulBearishShiftCandles());
 
         LiquidityAnalysisService.LiquidityResult liquidity =
-                liquidity(SweepDirection.BEARISH, BASE.plusMinutes(1));
+                liquidity(
+                        SweepDirection.BEARISH,
+                        BASE.plusMinutes(1)
+                );
 
         when(liquidityAnalysisService.analyze(context))
                 .thenReturn(liquidity);

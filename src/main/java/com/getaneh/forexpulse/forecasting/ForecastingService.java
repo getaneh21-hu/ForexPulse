@@ -39,6 +39,15 @@ public class ForecastingService {
     private static final LocalTime DAILY_SESSION_CLOSE =
             LocalTime.of(17, 0);
 
+    private static final LocalTime DAILY_MARKET_REOPEN =
+            LocalTime.of(18, 0);
+
+    private static final long FIFTEEN_MINUTES = 15 * 60L;
+    private static final long ONE_HOUR = 60 * 60L;
+    private static final long FOUR_HOURS = 4 * 60 * 60L;
+
+    private static final int MAX_BOUNDARY_SEARCH_STEPS = 7 * 24 * 4;
+
     private final ForexPulseForecastingEngine forecastingEngine;
     private final InstrumentRepository instrumentRepository;
     private final ForecastRepository forecastRepository;
@@ -82,38 +91,33 @@ public class ForecastingService {
                     "Timeframe must be 15M, 1H, 4H, or 1D.");
         }
 
+        OffsetDateTime generatedAt =
+                OffsetDateTime.now(ZoneOffset.UTC);
+
+        // Never generate forecasts while the XAU/USD market is closed.
+        if (!isMarketOpenAt(generatedAt)) {
+            throw new IllegalStateException(
+                    "XAU/USD market is currently closed. "
+                    + "Forecast generation will resume when the market reopens.");
+        }
+
         Instrument instrument = instrumentRepository
                 .findBySymbolIgnoreCase(normalizedSymbol)
                 .orElseThrow(() -> new IllegalArgumentException(
                         "Instrument not found: " + normalizedSymbol));
 
-        OffsetDateTime generatedAt =
-                OffsetDateTime.now(ZoneOffset.UTC);
+        OffsetDateTime targetTime =
+                calculateTargetTime(
+                        generatedAt,
+                        normalizedTimeframe
+                );
 
-        // Prevent duplicate forecasts within the current time slot.
-        long intervalSeconds =
-                getGenerationIntervalSeconds(normalizedTimeframe);
-
-        long epochSeconds = generatedAt.toEpochSecond();
-
-        long slotStartSeconds =
-                Math.floorDiv(epochSeconds, intervalSeconds)
-                        * intervalSeconds;
-
-        OffsetDateTime slotStart =
-                Instant.ofEpochSecond(slotStartSeconds)
-                        .atOffset(ZoneOffset.UTC);
-
-        boolean alreadyGenerated =
-                forecastRepository
-                        .existsByInstrumentAndTimeframeAndGeneratedAtBetween(
-                                instrument,
-                                normalizedTimeframe,
-                                slotStart,
-                                generatedAt
-                        );
-
-        if (alreadyGenerated) {
+        // Prevent duplicate forecasts for the same target period.
+        if (alreadyGenerated(
+                instrument,
+                normalizedTimeframe,
+                generatedAt,
+                targetTime)) {
 
             Forecast existingForecast =
                     forecastRepository
@@ -165,11 +169,6 @@ public class ForecastingService {
         // Keep predictedPrice null until a target model is validated.
         BigDecimal predictedPrice = null;
 
-        OffsetDateTime targetTime =
-                calculateTargetTime(
-                        generatedAt,
-                        normalizedTimeframe);
-
         Forecast forecast = new Forecast();
 
         forecast.setInstrument(instrument);
@@ -197,14 +196,57 @@ public class ForecastingService {
         return ForecastResponse.from(savedForecast);
     }
 
+    private boolean alreadyGenerated(
+            Instrument instrument,
+            String timeframe,
+            OffsetDateTime generatedAt,
+            OffsetDateTime targetTime) {
+
+        // Daily forecasts are identified by their actual New York
+        // session close, not by a fixed 24-hour UTC slot.
+        if ("1D".equals(timeframe)) {
+
+            return forecastRepository
+                    .findFirstByInstrumentAndTimeframeOrderByGeneratedAtDesc(
+                            instrument,
+                            timeframe
+                    )
+                    .map(existing ->
+                            targetTime.equals(existing.getTargetTime()))
+                    .orElse(false);
+        }
+
+        long intervalSeconds =
+                getGenerationIntervalSeconds(timeframe);
+
+        long epochSeconds = generatedAt.toEpochSecond();
+
+        long slotStartSeconds =
+                Math.floorDiv(epochSeconds, intervalSeconds)
+                        * intervalSeconds;
+
+        OffsetDateTime slotStart =
+                Instant.ofEpochSecond(slotStartSeconds)
+                        .atOffset(ZoneOffset.UTC);
+
+        return forecastRepository
+                .existsByInstrumentAndTimeframeAndGeneratedAtBetween(
+                        instrument,
+                        timeframe,
+                        slotStart,
+                        generatedAt
+                );
+    }
+
     private long getGenerationIntervalSeconds(String timeframe) {
 
         return switch (timeframe) {
-            case "15M" -> 15 * 60;
-            case "1H", "4H", "1D" -> 60 * 60;
+            case "15M" -> FIFTEEN_MINUTES;
+            case "1H" -> ONE_HOUR;
+            case "4H" -> FOUR_HOURS;
 
             default -> throw new IllegalArgumentException(
-                    "Unsupported timeframe: " + timeframe);
+                    "Unsupported intraday timeframe: " + timeframe);
         };
     }
 
@@ -213,17 +255,25 @@ public class ForecastingService {
             String timeframe) {
 
         return switch (timeframe) {
-            case "15M" -> nextUtcBoundary(generatedAt, 15 * 60);
-            case "1H" -> nextUtcBoundary(generatedAt, 60 * 60);
-            case "4H" -> nextUtcBoundary(generatedAt, 4 * 60 * 60);
-            case "1D" -> nextNewYorkDailyClose(generatedAt);
+
+            case "15M" ->
+                    nextTradableBoundary(generatedAt, FIFTEEN_MINUTES);
+
+            case "1H" ->
+                    nextTradableBoundary(generatedAt, ONE_HOUR);
+
+            case "4H" ->
+                    nextTradableBoundary(generatedAt, FOUR_HOURS);
+
+            case "1D" ->
+                    nextNewYorkDailyClose(generatedAt);
 
             default -> throw new IllegalArgumentException(
                     "Unsupported timeframe: " + timeframe);
         };
     }
 
-    private OffsetDateTime nextUtcBoundary(
+    private OffsetDateTime nextTradableBoundary(
             OffsetDateTime generatedAt,
             long intervalSeconds) {
 
@@ -233,8 +283,76 @@ public class ForecastingService {
                 (Math.floorDiv(epochSeconds, intervalSeconds) + 1)
                         * intervalSeconds;
 
-        return Instant.ofEpochSecond(nextBoundary)
-                .atOffset(ZoneOffset.UTC);
+        OffsetDateTime candidate =
+                Instant.ofEpochSecond(nextBoundary)
+                        .atOffset(ZoneOffset.UTC);
+
+        // Skip boundaries whose entire candle interval is not tradable.
+        for (int i = 0; i < MAX_BOUNDARY_SEARCH_STEPS; i++) {
+
+            OffsetDateTime candleStart =
+                    candidate.minusSeconds(intervalSeconds);
+
+            if (isTradingIntervalOpen(candleStart, candidate)) {
+                return candidate;
+            }
+
+            candidate = candidate.plusSeconds(intervalSeconds);
+        }
+
+        throw new IllegalStateException(
+                "Could not find a valid trading boundary for timeframe.");
+    }
+
+    private boolean isTradingIntervalOpen(
+            OffsetDateTime start,
+            OffsetDateTime end) {
+
+        // Check the complete interval, not only its ending time.
+        // This prevents candles from crossing weekends or daily breaks.
+        OffsetDateTime cursor = start;
+
+        while (cursor.isBefore(end)) {
+
+            if (!isMarketOpenAt(cursor)) {
+                return false;
+            }
+
+            cursor = cursor.plusMinutes(1);
+        }
+
+        return true;
+    }
+
+    private boolean isMarketOpenAt(OffsetDateTime time) {
+
+        ZonedDateTime newYorkTime =
+                time.atZoneSameInstant(NEW_YORK_ZONE);
+
+        DayOfWeek day =
+                newYorkTime.getDayOfWeek();
+
+        LocalTime localTime =
+                newYorkTime.toLocalTime();
+
+        // Saturday: closed all day.
+        if (day == DayOfWeek.SATURDAY) {
+            return false;
+        }
+
+        // Sunday: closed until the weekly reopening.
+        if (day == DayOfWeek.SUNDAY) {
+            return !localTime.isBefore(DAILY_MARKET_REOPEN);
+        }
+
+        // Friday: closed from 17:00 New York time.
+        if (day == DayOfWeek.FRIDAY) {
+            return localTime.isBefore(DAILY_SESSION_CLOSE);
+        }
+
+        // Monday through Thursday: daily maintenance break.
+        return localTime.isBefore(DAILY_SESSION_CLOSE)
+                || !localTime.isBefore(DAILY_MARKET_REOPEN);
     }
 
     private OffsetDateTime nextNewYorkDailyClose(
@@ -254,6 +372,7 @@ public class ForecastingService {
 
         while (nextClose.getDayOfWeek() == DayOfWeek.SATURDAY
                 || nextClose.getDayOfWeek() == DayOfWeek.SUNDAY) {
+
             nextClose = nextClose.plusDays(1);
         }
 

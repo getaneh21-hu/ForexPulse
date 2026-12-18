@@ -1,0 +1,147 @@
+﻿C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FakeoutDetectionService.java:22: private final MarketTrendService marketTrendService;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FakeoutDetectionService.java:26: MarketTrendService marketTrendService) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FakeoutDetectionService.java:29: this.marketTrendService = marketTrendService;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FakeoutDetectionService.java:46: MarketTrendService.MarketAnalysisContext context =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FakeoutDetectionService.java:47: marketTrendService.analyzeContext(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FakeoutDetectionService.java:60: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FakeoutDetectionService.java:75: MarketTrendService.MarketAnalysisContext context,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FakeoutDetectionService.java:80: MarketTrendService.TrendResult trend = context.trend();
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FakeoutDetectionService.java:286: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FakeoutDetectionService.java:288: if (context == null || context.trend() == null) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FakeoutDetectionService.java:296: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FlipDetectionService.java:20: private final MarketTrendService marketTrendService;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FlipDetectionService.java:24: MarketTrendService marketTrendService,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FlipDetectionService.java:27: this.marketTrendService = marketTrendService;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FlipDetectionService.java:40: MarketTrendService.MarketAnalysisContext context =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FlipDetectionService.java:41: marketTrendService.analyzeContext(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FlipDetectionService.java:50: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FlipDetectionService.java:68: MarketTrendService.MarketAnalysisContext context,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FlipDetectionService.java:74: MarketTrendService.TrendResult trend = context.trend();
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FlipDetectionService.java:179: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FlipDetectionService.java:209: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\FlipDetectionService.java:211: if (context == null || context.trend() == null) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ForexPulseForecastingEngine.java:41: private final MarketTrendService marketTrendService;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ForexPulseForecastingEngine.java:50: MarketTrendService marketTrendService,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ForexPulseForecastingEngine.java:58: this.marketTrendService = marketTrendService;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ForexPulseForecastingEngine.java:128: MarketTrendService.MarketAnalysisContext context =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ForexPulseForecastingEngine.java:129: marketTrendService.analyzeContext(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ForexPulseForecastingEngine.java:134: if (context == null || context.trend() == null) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ForexPulseForecastingEngine.java:141: MarketTrendService.TrendResult trend = context.trend();
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ForexPulseForecastingEngine.java:586: MarketTrendService.TrendResult marketTrend,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:37: private final MarketTrendService marketTrendService;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:40: MarketTrendService marketTrendService) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:41: this.marketTrendService = marketTrendService;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:59: MarketTrendService.MarketAnalysisContext context =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:60: marketTrendService.analyzeContext(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:69: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:71: if (context == null || context.trend() == null) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:76: MarketTrendService.TrendResult trend = context.trend();
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:99: detectEqualLevels(context.allSwingPoints());
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:159: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:246: List<MarketTrendService.SwingPoint> swingPoints) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:248: if (swingPoints == null || swingPoints.isEmpty()) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:252: List<MarketTrendService.SwingPoint> chronologicalSwings =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:253: swingPoints.stream()
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:260: MarketTrendService.SwingPoint::candleTime
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:266: List<MarketTrendService.SwingPoint> highs =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:272: List<MarketTrendService.SwingPoint> lows =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:296: List<MarketTrendService.SwingPoint> points,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:305: List<MarketTrendService.SwingPoint> cluster =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:310: for (MarketTrendService.SwingPoint point : points) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:323: .map(MarketTrendService.SwingPoint::price)
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:355: List<MarketTrendService.SwingPoint> cluster,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\LiquidityAnalysisService.java:365: .map(MarketTrendService.SwingPoint::price)
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:34: public class MarketTrendService {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:58: public MarketTrendService(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:66: public TrendResult analyze(String symbol, String timeframe) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:67: return analyzeContext(symbol, timeframe).trend();
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:70: public MarketAnalysisContext analyzeContext(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:131: List<SwingPoint> allSwingPoints =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:132: detectSwingPoints(candles);
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:134: List<SwingPoint> highs = allSwingPoints.stream()
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:138: List<SwingPoint> lows = allSwingPoints.stream()
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:159: SwingPoint latestHigh =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:164: SwingPoint latestLow =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:171: allSwingPoints.size() - MAX_RESPONSE_SWING_POINTS
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:174: List<SwingPoint> responseSwingPoints =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:176: allSwingPoints.subList(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:178: allSwingPoints.size()
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:182: TrendResult trend = new TrendResult(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:190: responseSwingPoints,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:197: return new MarketAnalysisContext(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:200: allSwingPoints
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:270: private List<SwingPoint> detectSwingPoints(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:385: private List<SwingPoint> classifySwingCandidates(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:388: List<SwingPoint> points = new ArrayList<>();
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:390: SwingPoint previousHigh = null;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:391: SwingPoint previousLow = null;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:409: SwingPoint point = new SwingPoint(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:433: SwingPoint point = new SwingPoint(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:479: List<SwingPoint> highs,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:480: List<SwingPoint> lows) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:486: SwingPoint latestHigh =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:489: SwingPoint latestLow =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:549: List<SwingPoint> highs,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:550: List<SwingPoint> lows) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:580: for (SwingPoint swingHigh : highs) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:606: for (SwingPoint swingLow : lows) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:648: SwingPoint swing,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:788: public record SwingPoint(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:795: public record MarketAnalysisContext(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:796: TrendResult trend,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:798: List<SwingPoint> allSwingPoints
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:800: public MarketAnalysisContext {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:810: allSwingPoints =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:811: List.copyOf(allSwingPoints);
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:815: public record TrendResult(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:821: SwingPoint latestSwingHigh,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:822: SwingPoint latestSwingLow,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:823: List<SwingPoint> swingPoints,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:830: public TrendResult(String string, String string2, String string3, String string4, String string5,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\MarketTrendService.java:831: BigDecimal bigDecimal, BigDecimal bigDecimal2, List<SwingPoint> of, BigDecimal bigDecimal3,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\PullbackAnalysisService.java:30: private final MarketTrendService marketTrendService;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\PullbackAnalysisService.java:34: MarketTrendService marketTrendService,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\PullbackAnalysisService.java:37: this.marketTrendService = marketTrendService;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\PullbackAnalysisService.java:50: MarketTrendService.MarketAnalysisContext context =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\PullbackAnalysisService.java:51: marketTrendService.analyzeContext(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\PullbackAnalysisService.java:64: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\PullbackAnalysisService.java:66: if (context == null || context.trend() == null) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\PullbackAnalysisService.java:83: MarketTrendService.MarketAnalysisContext context,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\PullbackAnalysisService.java:86: if (context == null || context.trend() == null) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\PullbackAnalysisService.java:92: MarketTrendService.TrendResult trend = context.trend();
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\PullbackAnalysisService.java:388: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ShiftDetectionService.java:21: private final MarketTrendService marketTrendService;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ShiftDetectionService.java:25: MarketTrendService marketTrendService,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ShiftDetectionService.java:28: this.marketTrendService = marketTrendService;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ShiftDetectionService.java:46: MarketTrendService.MarketAnalysisContext context =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ShiftDetectionService.java:47: marketTrendService.analyzeContext(
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ShiftDetectionService.java:56: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ShiftDetectionService.java:67: MarketTrendService.MarketAnalysisContext context,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ShiftDetectionService.java:72: MarketTrendService.TrendResult trend = context.trend();
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ShiftDetectionService.java:158: MarketTrendService.SwingPoint referenceSwing =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ShiftDetectionService.java:321: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ShiftDetectionService.java:323: if (context == null || context.trend() == null) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\ShiftDetectionService.java:344: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:32: private final MarketTrendService marketTrendService;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:35: MarketTrendService marketTrendService) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:36: this.marketTrendService = marketTrendService;
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:43: MarketTrendService.MarketAnalysisContext context =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:44: marketTrendService.analyzeContext(symbol, timeframe);
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:50: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:54: MarketTrendService.TrendResult trend = context.trend();
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:60: List<MarketTrendService.SwingPoint> swingPoints =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:61: context.allSwingPoints() == null
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:63: : context.allSwingPoints();
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:66: buildLevels(swingPoints, LevelType.SUPPORT);
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:69: buildLevels(swingPoints, LevelType.RESISTANCE);
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:130: MarketTrendService.MarketAnalysisContext context,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:150: List<MarketTrendService.SwingPoint> allSwingPoints =
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:151: context.allSwingPoints() == null
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:153: : context.allSwingPoints();
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:157: buildLevels(allSwingPoints, LevelType.RESISTANCE)
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:161: buildLevels(allSwingPoints, LevelType.SUPPORT)
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:326: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:371: MarketTrendService.MarketAnalysisContext context) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:373: if (context == null || context.trend() == null) {
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:381: List<MarketTrendService.SwingPoint> swingPoints,
+C:\Users\HP\Documents\projects\java\backend\forexpulse\src\main\java\com\getaneh\forexpulse\analysis\SupportResistanceService.java:389: for (MarketTrendService.SwingPoint point : swingPoints) {

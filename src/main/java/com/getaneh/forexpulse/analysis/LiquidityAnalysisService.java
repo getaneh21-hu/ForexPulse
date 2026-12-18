@@ -292,43 +292,65 @@ public class LiquidityAnalysisService {
         return removeDuplicateLevels(levels);
     }
 
+    /**
+     * Builds non-adjacent equal-high or equal-low clusters.
+     *
+     * Every candidate must keep the complete cluster range
+     * within the configured tolerance. This prevents tolerance
+     * drift caused by repeatedly comparing against a moving average.
+     */
     private void detectLevels(
             List<MarketTrendService.SwingPoint> points,
             LiquidityType type,
             String pattern,
             List<LiquidityLevel> levels) {
 
-        if (points.size() < 2) {
+        if (points == null || points.size() < 2) {
             return;
         }
 
-        List<MarketTrendService.SwingPoint> cluster =
-                new ArrayList<>();
+        List<MarketTrendService.SwingPoint> remaining =
+                new ArrayList<>(points);
 
-        BigDecimal clusterAverage = null;
+        while (!remaining.isEmpty()) {
 
-        for (MarketTrendService.SwingPoint point : points) {
+            MarketTrendService.SwingPoint anchor =
+                    remaining.remove(0);
 
-            if (cluster.isEmpty()) {
-                cluster.add(point);
-                clusterAverage = point.price();
-                continue;
-            }
+            List<MarketTrendService.SwingPoint> cluster =
+                    new ArrayList<>();
 
-            if (isEqual(clusterAverage, point.price())) {
+            cluster.add(anchor);
 
-                cluster.add(point);
+            BigDecimal minimumPrice = anchor.price();
+            BigDecimal maximumPrice = anchor.price();
 
-                clusterAverage = cluster.stream()
-                        .map(MarketTrendService.SwingPoint::price)
-                        .reduce(BigDecimal.ZERO, BigDecimal::add)
-                        .divide(
-                                BigDecimal.valueOf(cluster.size()),
-                                8,
-                                RoundingMode.HALF_UP
-                        );
+            for (int i = 0; i < remaining.size();) {
 
-                continue;
+                MarketTrendService.SwingPoint candidate =
+                        remaining.get(i);
+
+                BigDecimal candidateMinimum =
+                        minimumPrice.min(candidate.price());
+
+                BigDecimal candidateMaximum =
+                        maximumPrice.max(candidate.price());
+
+                if (isEqual(
+                        candidateMinimum,
+                        candidateMaximum
+                )) {
+
+                    cluster.add(candidate);
+
+                    minimumPrice = candidateMinimum;
+                    maximumPrice = candidateMaximum;
+
+                    remaining.remove(i);
+
+                } else {
+                    i++;
+                }
             }
 
             addClusterLevel(
@@ -337,18 +359,7 @@ public class LiquidityAnalysisService {
                     pattern,
                     levels
             );
-
-            cluster.clear();
-            cluster.add(point);
-            clusterAverage = point.price();
         }
-
-        addClusterLevel(
-                cluster,
-                type,
-                pattern,
-                levels
-        );
     }
 
     private void addClusterLevel(

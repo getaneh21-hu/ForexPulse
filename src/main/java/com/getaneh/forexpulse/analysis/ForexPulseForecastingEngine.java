@@ -20,11 +20,17 @@ public class ForexPulseForecastingEngine {
 
     private static final int MINIMUM_CONFIRMED_EVIDENCE = 2;
 
-    private static final String CONFIRMED_BULLISH_PULLBACK =
-            "CONFIRMED_BULLISH_PULLBACK";
+    private static final BigDecimal NO_EVIDENCE_CONFIDENCE =
+            BigDecimal.ZERO;
 
-    private static final String CONFIRMED_BEARISH_PULLBACK =
-            "CONFIRMED_BEARISH_PULLBACK";
+    private static final BigDecimal ONE_CATEGORY_CONFIDENCE =
+            new BigDecimal("50.00");
+
+    private static final BigDecimal TWO_CATEGORY_CONFIDENCE =
+            new BigDecimal("70.00");
+
+    private static final BigDecimal MAXIMUM_HEURISTIC_CONFIDENCE =
+            new BigDecimal("90.00");
 
     private static final String CONFIRMED_FLIP =
             "ROLE_REVERSAL_CONFIRMED_AND_LATEST_CLOSE_HOLDS_FLIPPED_LEVEL";
@@ -68,7 +74,7 @@ public class ForexPulseForecastingEngine {
      * SHORT_TERM = 15M + 4H
      * LONG_TERM  = 1H + 1D
      *
-     * Strategy 2 independently determines direction.
+     * Both strategies are evaluated independently.
      */
     public MultiTimeframeForecast analyze(String symbol) {
 
@@ -109,14 +115,14 @@ public class ForexPulseForecastingEngine {
     /**
      * Performs one complete analysis per timeframe.
      *
-     * Strategy 2 independently evaluates:
-     * - Confirmed pullback
-     * - Confirmed support/resistance flip
-     * - Confirmed liquidity shift
-     * - Confirmed fakeout
+     * Pullback is retained as informational analysis only.
+     * It does NOT contribute to Strategy 2 direction or confidence.
      *
-     * Shift and fakeout share one liquidity-event evidence category.
-     * Strategy 1 market trend is informational context only.
+     * Independent decision evidence:
+     * 1. Confirmed support/resistance flip.
+     * 2. Confirmed liquidity event (shift/fakeout counted once).
+     *
+     * MarketTrend direction is informational context only.
      */
     public TimeframeForecast analyzeTimeframe(
             String symbol,
@@ -154,6 +160,7 @@ public class ForexPulseForecastingEngine {
         LiquidityAnalysisService.LiquidityResult liquidity =
                 liquidityAnalysisService.analyze(context);
 
+        // Informational only. Never used in the entry decision.
         PullbackAnalysisService.PullbackResult pullback =
                 pullbackAnalysisService.analyze(
                         context,
@@ -180,7 +187,6 @@ public class ForexPulseForecastingEngine {
                 );
 
         Strategy2Decision strategy2Decision = evaluateStrategy2(
-                pullback,
                 flip,
                 shift,
                 fakeout
@@ -203,13 +209,18 @@ public class ForexPulseForecastingEngine {
     }
 
     /**
-     * Evaluates only genuinely confirmed Strategy 2 evidence.
+     * Evaluates independent confirmed evidence.
      *
-     * Pullback and flip are independent evidence categories.
-     * Shift and fakeout share one liquidity-event category.
+     * Pullback is deliberately excluded.
+     *
+     * Evidence categories:
+     * - Confirmed flip.
+     * - Confirmed liquidity event.
+     *
+     * Shift and fakeout are one category when they describe
+     * the same directional liquidity event.
      */
     private Strategy2Decision evaluateStrategy2(
-            PullbackAnalysisService.PullbackResult pullback,
             FlipDetectionService.FlipResult flip,
             ShiftDetectionService.ShiftResult shift,
             FakeoutDetectionService.FakeoutResult fakeout) {
@@ -217,18 +228,7 @@ public class ForexPulseForecastingEngine {
         List<String> bullishEvidence = new ArrayList<>();
         List<String> bearishEvidence = new ArrayList<>();
 
-        // 1. Confirmed pullback only.
-        if (isConfirmedPullback(pullback)) {
-
-            addEvidence(
-                    pullback.direction(),
-                    "CONFIRMED_PULLBACK",
-                    bullishEvidence,
-                    bearishEvidence
-            );
-        }
-
-        // 2. Confirmed support/resistance flip only.
+        // Category 1: confirmed support/resistance role reversal.
         if (isConfirmedFlip(flip)) {
 
             addEvidence(
@@ -239,7 +239,7 @@ public class ForexPulseForecastingEngine {
             );
         }
 
-        // 3. Confirmed liquidity-event evidence.
+        // Category 2: confirmed liquidity event.
         addLiquidityEventEvidence(
                 shift,
                 fakeout,
@@ -266,7 +266,7 @@ public class ForexPulseForecastingEngine {
             );
         }
 
-        // Confirmed opposing evidence.
+        // Conflicting confirmed directions.
         if (hasBullishEvidence && hasBearishEvidence) {
 
             return new Strategy2Decision(
@@ -285,7 +285,7 @@ public class ForexPulseForecastingEngine {
                         ? bullishEvidence
                         : bearishEvidence;
 
-        // One independent confirmed category.
+        // One independent category is not enough.
         if (directionalEvidence.size()
                 < MINIMUM_CONFIRMED_EVIDENCE) {
 
@@ -298,7 +298,7 @@ public class ForexPulseForecastingEngine {
             );
         }
 
-        // Two or more independent confirmed categories agree.
+        // Two independent categories agree.
         return new Strategy2Decision(
                 "CONFIRMED",
                 direction,
@@ -309,26 +309,9 @@ public class ForexPulseForecastingEngine {
     }
 
     /**
-     * A pullback is confirmed only when:
-     * - detected is true
-     * - reason exactly matches a confirmed pullback result
-     */
-    private boolean isConfirmedPullback(
-            PullbackAnalysisService.PullbackResult pullback) {
-
-        if (pullback == null || !pullback.detected()) {
-            return false;
-        }
-
-        return CONFIRMED_BULLISH_PULLBACK.equals(pullback.reason())
-                || CONFIRMED_BEARISH_PULLBACK.equals(pullback.reason());
-    }
-
-    /**
-     * A flip is confirmed only when:
-     * - detected is true
-     * - the role reversal is confirmed
-     * - the latest close holds the flipped level
+     * A flip is accepted only when its confirmation reason
+     * explicitly indicates that the latest close holds
+     * the flipped level.
      */
     private boolean isConfirmedFlip(
             FlipDetectionService.FlipResult flip) {
@@ -339,10 +322,7 @@ public class ForexPulseForecastingEngine {
     }
 
     /**
-     * A shift is confirmed only after:
-     * - an opposite liquidity sweep
-     * - reclaim of the swept level
-     * - a confirmed structural break
+     * A shift requires the confirmed structural-shift reason.
      */
     private boolean isConfirmedShift(
             ShiftDetectionService.ShiftResult shift) {
@@ -353,10 +333,7 @@ public class ForexPulseForecastingEngine {
     }
 
     /**
-     * A fakeout is confirmed only after:
-     * - a genuine liquidity sweep
-     * - reclaim of the swept level
-     * - no invalidating later candle close
+     * A fakeout requires the confirmed reclaim reason.
      */
     private boolean isConfirmedFakeout(
             FakeoutDetectionService.FakeoutResult fakeout) {
@@ -372,10 +349,11 @@ public class ForexPulseForecastingEngine {
     /**
      * Shift and fakeout may describe the same liquidity event.
      *
-     * When they agree, they count as ONE evidence category.
-     * When only one is confirmed, only that result counts.
-     * When both are confirmed but disagree, both directions
-     * are retained and Strategy 2 returns MIXED.
+     * Same direction:
+     * Count as one category.
+     *
+     * Different directions:
+     * Preserve both directions as conflicting evidence.
      */
     private void addLiquidityEventEvidence(
             ShiftDetectionService.ShiftResult shift,
@@ -402,7 +380,7 @@ public class ForexPulseForecastingEngine {
             return;
         }
 
-        // Both confirmed, but their directions disagree.
+        // Both signals are confirmed but disagree.
         if (shiftDirection != null
                 && fakeoutDirection != null
                 && !shiftDirection.equals(fakeoutDirection)) {
@@ -453,7 +431,7 @@ public class ForexPulseForecastingEngine {
     }
 
     /**
-     * Converts supported evidence directions into UP or DOWN.
+     * Converts evidence directions into UP or DOWN.
      */
     private String normalizeEvidenceDirection(String direction) {
 
@@ -468,9 +446,6 @@ public class ForexPulseForecastingEngine {
         };
     }
 
-    /**
-     * Adds evidence to the correct directional collection.
-     */
     private void addEvidence(
             String direction,
             String evidenceName,
@@ -531,8 +506,12 @@ public class ForexPulseForecastingEngine {
     }
 
     /**
-     * BUY/SELL remains disabled until probability
-     * is backed by a validated model.
+     * Combines the two independently evaluated timeframes.
+     *
+     * Combined confidence is the lower of the two timeframe
+     * confidence scores when their directions agree.
+     *
+     * A combined BUY/SELL signal remains disabled.
      */
     private ForecastPair combine(
             String strategy,
@@ -555,7 +534,7 @@ public class ForexPulseForecastingEngine {
         String signal = "WAIT";
 
         String reason = agreement
-                ? "STRATEGY_2_TIMEFRAME_DIRECTIONS_AGREE_BUT_PROBABILITY_IS_NOT_VALIDATED"
+                ? "STRATEGY_2_TIMEFRAME_DIRECTIONS_AGREE_BUT_ENTRY_VALIDATION_IS_INCOMPLETE"
                 : "STRATEGY_2_TIMEFRAME_DIRECTIONS_DO_NOT_AGREE";
 
         return new ForecastPair(
@@ -571,13 +550,57 @@ public class ForexPulseForecastingEngine {
         );
     }
 
+    /**
+     * Confidence is a heuristic evidence-strength score.
+     *
+     * It is NOT a win probability and is NOT statistically calibrated.
+     *
+     * 0 confirmed categories = 0%
+     * 1 confirmed category   = 50%
+     * 2 independent categories agreeing = 70%
+     *
+     * The score is capped at 90%.
+     */
+    private static BigDecimal calculateConfidence(
+            String status,
+            List<String> evidence) {
+
+        if ("MIXED".equals(status) || evidence == null || evidence.isEmpty()) {
+            return NO_EVIDENCE_CONFIDENCE;
+        }
+
+        int categories = evidence.size();
+
+        if (categories < MINIMUM_CONFIRMED_EVIDENCE) {
+            return ONE_CATEGORY_CONFIDENCE;
+        }
+
+        BigDecimal confidence = TWO_CATEGORY_CONFIDENCE
+                .add(
+                        new BigDecimal("10.00")
+                                .multiply(
+                                        BigDecimal.valueOf(categories - 2L)
+                                )
+                );
+
+        return confidence.min(MAXIMUM_HEURISTIC_CONFIDENCE);
+    }
+
     public record Strategy2Decision(
             String status,
             String direction,
             boolean confirmsStrategy1,
             List<String> confirmedEvidence,
             String reason
-    ) {}
+    ) {
+
+        /**
+         * Heuristic confidence for this timeframe.
+         */
+        public BigDecimal confidencePercentage() {
+            return calculateConfidence(status, confirmedEvidence);
+        }
+    }
 
     public record TimeframeForecast(
             String symbol,
@@ -592,7 +615,17 @@ public class ForexPulseForecastingEngine {
             FakeoutDetectionService.FakeoutResult fakeout,
             Strategy2Decision strategy2Decision,
             OffsetDateTime generatedAt
-    ) {}
+    ) {
+
+        /**
+         * Confidence percentage for this timeframe.
+         */
+        public BigDecimal confidencePercentage() {
+            return strategy2Decision == null
+                    ? BigDecimal.ZERO
+                    : strategy2Decision.confidencePercentage();
+        }
+    }
 
     public record ForecastPair(
             String strategy,
@@ -604,7 +637,26 @@ public class ForexPulseForecastingEngine {
             String signal,
             boolean probabilityValidated,
             String reason
-    ) {}
+    ) {
+
+        /**
+         * Combined confidence uses the weaker timeframe.
+         *
+         * If directions disagree, combined confidence is zero.
+         */
+        public BigDecimal confidencePercentage() {
+
+            if (!directionAgreement
+                    || firstTimeframe == null
+                    || secondTimeframe == null) {
+
+                return BigDecimal.ZERO;
+            }
+
+            return firstTimeframe.confidencePercentage()
+                    .min(secondTimeframe.confidencePercentage());
+        }
+    }
 
     public record MultiTimeframeForecast(
             String symbol,

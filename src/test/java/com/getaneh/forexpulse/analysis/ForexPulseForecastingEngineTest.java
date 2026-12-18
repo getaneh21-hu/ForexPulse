@@ -4,9 +4,9 @@ package com.getaneh.forexpulse.analysis;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
-import java.lang.reflect.Method;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
@@ -15,6 +15,18 @@ class ForexPulseForecastingEngineTest {
 
     private ForexPulseForecastingEngine engine;
     private Method evaluateStrategy2;
+
+    private static final String CONFIRMED_FLIP =
+            "ROLE_REVERSAL_CONFIRMED_AND_LATEST_CLOSE_HOLDS_FLIPPED_LEVEL";
+
+    private static final String CONFIRMED_SHIFT =
+            "STRUCTURAL_SHIFT_CONFIRMED_AFTER_OPPOSITE_LIQUIDITY_SWEEP_AND_SWING_BREAK";
+
+    private static final String CONFIRMED_FAKEOUT_UP =
+            "BULLISH_FAKEOUT_CONFIRMED_AFTER_SELL_SIDE_SWEEP_AND_RECLAIM";
+
+    private static final String CONFIRMED_FAKEOUT_DOWN =
+            "BEARISH_FAKEOUT_CONFIRMED_AFTER_BUY_SIDE_SWEEP_AND_RECLAIM";
 
     @BeforeEach
     void setUp() throws Exception {
@@ -32,7 +44,6 @@ class ForexPulseForecastingEngineTest {
         evaluateStrategy2 =
                 ForexPulseForecastingEngine.class.getDeclaredMethod(
                         "evaluateStrategy2",
-                        PullbackAnalysisService.PullbackResult.class,
                         FlipDetectionService.FlipResult.class,
                         ShiftDetectionService.ShiftResult.class,
                         FakeoutDetectionService.FakeoutResult.class
@@ -42,7 +53,6 @@ class ForexPulseForecastingEngineTest {
     }
 
     private ForexPulseForecastingEngine.Strategy2Decision evaluate(
-            PullbackAnalysisService.PullbackResult pullback,
             FlipDetectionService.FlipResult flip,
             ShiftDetectionService.ShiftResult shift,
             FakeoutDetectionService.FakeoutResult fakeout)
@@ -50,27 +60,17 @@ class ForexPulseForecastingEngineTest {
 
         return (ForexPulseForecastingEngine.Strategy2Decision)
                 evaluateStrategy2.invoke(
-                        engine, pullback, flip, shift, fakeout
+                        engine,
+                        flip,
+                        shift,
+                        fakeout
                 );
     }
 
-    private PullbackAnalysisService.PullbackResult pullback(
-            boolean detected, String direction, String reason) {
-
-        return new PullbackAnalysisService.PullbackResult(
-                "XAU/USD",
-                "15M",
-                detected,
-                direction,
-                reason,
-                null,
-                BigDecimal.ONE,
-                OffsetDateTime.now()
-        );
-    }
-
     private FlipDetectionService.FlipResult flip(
-            boolean detected, String direction, String reason) {
+            boolean detected,
+            String direction,
+            String reason) {
 
         return new FlipDetectionService.FlipResult(
                 "XAU/USD",
@@ -85,7 +85,9 @@ class ForexPulseForecastingEngineTest {
     }
 
     private ShiftDetectionService.ShiftResult shift(
-            boolean detected, String direction, String reason) {
+            boolean detected,
+            String direction,
+            String reason) {
 
         return new ShiftDetectionService.ShiftResult(
                 "XAU/USD",
@@ -99,7 +101,9 @@ class ForexPulseForecastingEngineTest {
     }
 
     private FakeoutDetectionService.FakeoutResult fakeout(
-            boolean detected, String direction, String reason) {
+            boolean detected,
+            String direction,
+            String reason) {
 
         return new FakeoutDetectionService.FakeoutResult(
                 "XAU/USD",
@@ -112,66 +116,47 @@ class ForexPulseForecastingEngineTest {
         );
     }
 
-    private static final String CONFIRMED_PULLBACK_UP =
-            "CONFIRMED_BULLISH_PULLBACK";
-
-    private static final String CONFIRMED_PULLBACK_DOWN =
-            "CONFIRMED_BEARISH_PULLBACK";
-
-    private static final String CONFIRMED_FLIP =
-            "ROLE_REVERSAL_CONFIRMED_AND_LATEST_CLOSE_HOLDS_FLIPPED_LEVEL";
-
-    private static final String CONFIRMED_SHIFT =
-            "STRUCTURAL_SHIFT_CONFIRMED_AFTER_OPPOSITE_LIQUIDITY_SWEEP_AND_SWING_BREAK";
-
-    private static final String CONFIRMED_FAKEOUT_UP =
-            "BULLISH_FAKEOUT_CONFIRMED_AFTER_SELL_SIDE_SWEEP_AND_RECLAIM";
-
-    private static final String CONFIRMED_FAKEOUT_DOWN =
-            "BEARISH_FAKEOUT_CONFIRMED_AFTER_BUY_SIDE_SWEEP_AND_RECLAIM";
-
     @Test
     void noEvidenceShouldReturnWaiting() throws Exception {
 
-        var result = evaluate(null, null, null, null);
+        var result = evaluate(null, null, null);
 
         assertEquals("WAITING", result.status());
         assertEquals("NEUTRAL", result.direction());
         assertEquals(0, result.confirmedEvidence().size());
-    }
-
-    @Test
-    void potentialPullbackShouldNotCountAsEvidence() throws Exception {
-
-        var result = evaluate(
-                pullback(true, "BULLISH", "POTENTIAL_BULLISH_PULLBACK"),
-                null, null, null
+        assertEquals(
+                new BigDecimal("0"),
+                result.confidencePercentage()
         );
-
-        assertEquals("WAITING", result.status());
     }
 
     @Test
     void unconfirmedFlipShouldNotCountAsEvidence() throws Exception {
 
         var result = evaluate(
-                null,
-                flip(true, "BULLISH",
-                        "ROLE_REVERSAL_DETECTED_BUT_LATEST_CLOSE_DID_NOT_HOLD_FLIPPED_LEVEL"),
+                flip(
+                        true,
+                        "BULLISH",
+                        "ROLE_REVERSAL_DETECTED_BUT_LATEST_CLOSE_DID_NOT_HOLD_FLIPPED_LEVEL"
+                ),
                 null,
                 null
         );
 
         assertEquals("WAITING", result.status());
+        assertEquals("NEUTRAL", result.direction());
     }
 
     @Test
     void unconfirmedShiftShouldNotCountAsEvidence() throws Exception {
 
         var result = evaluate(
-                null, null,
-                shift(true, "BEARISH",
-                        "OPPOSITE_SWEEP_WITHOUT_POST_SWEEP_STRUCTURAL_BREAK"),
+                null,
+                shift(
+                        true,
+                        "BEARISH",
+                        "OPPOSITE_SWEEP_WITHOUT_POST_SWEEP_STRUCTURAL_BREAK"
+                ),
                 null
         );
 
@@ -182,78 +167,120 @@ class ForexPulseForecastingEngineTest {
     void unconfirmedFakeoutShouldNotCountAsEvidence() throws Exception {
 
         var result = evaluate(
-                null, null, null,
-                fakeout(true, "BULLISH",
-                        "SWEEP_DETECTED_BUT_CANDLE_DID_NOT_CLOSE_BACK_INSIDE_LEVEL")
+                null,
+                null,
+                fakeout(
+                        true,
+                        "BULLISH",
+                        "SWEEP_DETECTED_BUT_CANDLE_DID_NOT_CLOSE_BACK_INSIDE_LEVEL"
+                )
         );
 
         assertEquals("WAITING", result.status());
     }
 
     @Test
-    void confirmedBullishPullbackShouldBeProvisional() throws Exception {
+    void confirmedBullishFlipAloneShouldBeProvisional()
+            throws Exception {
 
         var result = evaluate(
-                pullback(true, "BULLISH", CONFIRMED_PULLBACK_UP),
-                null, null, null
-        );
-
-        assertEquals("PROVISIONAL", result.status());
-        assertEquals("UP", result.direction());
-    }
-
-    @Test
-    void confirmedBearishFlipShouldBeProvisional() throws Exception {
-
-        var result = evaluate(
-                null,
-                flip(true, "BEARISH", CONFIRMED_FLIP),
+                flip(true, "BULLISH", CONFIRMED_FLIP),
                 null,
                 null
         );
 
         assertEquals("PROVISIONAL", result.status());
-        assertEquals("DOWN", result.direction());
+        assertEquals("UP", result.direction());
+        assertEquals(1, result.confirmedEvidence().size());
+        assertEquals(
+                new BigDecimal("50.00"),
+                result.confidencePercentage()
+        );
     }
 
     @Test
-    void confirmedShiftShouldBeProvisional() throws Exception {
+    void confirmedBearishShiftAloneShouldBeProvisional()
+            throws Exception {
 
         var result = evaluate(
-                null, null,
+                null,
                 shift(true, "BEARISH", CONFIRMED_SHIFT),
                 null
         );
 
         assertEquals("PROVISIONAL", result.status());
         assertEquals("DOWN", result.direction());
+        assertEquals(1, result.confirmedEvidence().size());
+        assertEquals(
+                new BigDecimal("50.00"),
+                result.confidencePercentage()
+        );
     }
 
     @Test
-    void confirmedFakeoutShouldBeProvisional() throws Exception {
+    void confirmedBullishFakeoutAloneShouldBeProvisional()
+            throws Exception {
 
         var result = evaluate(
-                null, null, null,
+                null,
+                null,
                 fakeout(true, "BULLISH", CONFIRMED_FAKEOUT_UP)
         );
 
         assertEquals("PROVISIONAL", result.status());
         assertEquals("UP", result.direction());
+        assertEquals(1, result.confirmedEvidence().size());
+        assertEquals(
+                new BigDecimal("50.00"),
+                result.confidencePercentage()
+        );
     }
 
     @Test
-    void twoIndependentConfirmedSignalsShouldConfirmDirection()
+    void confirmedBearishFakeoutAloneShouldBeProvisional()
             throws Exception {
 
         var result = evaluate(
-                pullback(true, "BULLISH", CONFIRMED_PULLBACK_UP),
+                null,
+                null,
+                fakeout(true, "BEARISH", CONFIRMED_FAKEOUT_DOWN)
+        );
+
+        assertEquals("PROVISIONAL", result.status());
+        assertEquals("DOWN", result.direction());
+    }
+
+    @Test
+    void flipAndFakeoutInSameDirectionShouldConfirm()
+            throws Exception {
+
+        var result = evaluate(
                 flip(true, "BULLISH", CONFIRMED_FLIP),
                 null,
-                null
+                fakeout(true, "BULLISH", CONFIRMED_FAKEOUT_UP)
         );
 
         assertEquals("CONFIRMED", result.status());
         assertEquals("UP", result.direction());
+        assertEquals(2, result.confirmedEvidence().size());
+        assertEquals(
+                new BigDecimal("70.00"),
+                result.confidencePercentage()
+        );
+    }
+
+    @Test
+    void bearishFlipAndFakeoutInSameDirectionShouldConfirm()
+            throws Exception {
+
+        var result = evaluate(
+                flip(true, "BEARISH", CONFIRMED_FLIP),
+                null,
+                fakeout(true, "BEARISH", CONFIRMED_FAKEOUT_DOWN)
+        );
+
+        assertEquals("CONFIRMED", result.status());
+        assertEquals("DOWN", result.direction());
         assertEquals(2, result.confirmedEvidence().size());
     }
 
@@ -263,7 +290,6 @@ class ForexPulseForecastingEngineTest {
 
         var result = evaluate(
                 null,
-                null,
                 shift(true, "BULLISH", CONFIRMED_SHIFT),
                 fakeout(true, "BULLISH", CONFIRMED_FAKEOUT_UP)
         );
@@ -271,30 +297,37 @@ class ForexPulseForecastingEngineTest {
         assertEquals("PROVISIONAL", result.status());
         assertEquals("UP", result.direction());
         assertEquals(1, result.confirmedEvidence().size());
-    }
-
-    @Test
-    void oppositeConfirmedSignalsShouldReturnMixed() throws Exception {
-
-        var result = evaluate(
-                pullback(true, "BULLISH", CONFIRMED_PULLBACK_UP),
-                flip(true, "BEARISH", CONFIRMED_FLIP),
-                null,
-                null
+        assertEquals(
+                new BigDecimal("50.00"),
+                result.confidencePercentage()
         );
-
-        assertEquals("MIXED", result.status());
-        assertEquals("MIXED", result.direction());
     }
 
     @Test
-    void oppositeConfirmedShiftAndFakeoutShouldReturnMixed()
+    void oppositeShiftAndFakeoutShouldReturnMixed()
             throws Exception {
 
         var result = evaluate(
                 null,
-                null,
                 shift(true, "BULLISH", CONFIRMED_SHIFT),
+                fakeout(true, "BEARISH", CONFIRMED_FAKEOUT_DOWN)
+        );
+
+        assertEquals("MIXED", result.status());
+        assertEquals("MIXED", result.direction());
+        assertEquals(
+                BigDecimal.ZERO,
+                result.confidencePercentage()
+        );
+    }
+
+    @Test
+    void oppositeFlipAndFakeoutShouldReturnMixed()
+            throws Exception {
+
+        var result = evaluate(
+                flip(true, "BULLISH", CONFIRMED_FLIP),
+                null,
                 fakeout(true, "BEARISH", CONFIRMED_FAKEOUT_DOWN)
         );
 
@@ -308,10 +341,12 @@ class ForexPulseForecastingEngineTest {
 
         var result = evaluate(
                 null,
-                null,
                 shift(true, "BULLISH", CONFIRMED_SHIFT),
-                fakeout(true, "BEARISH",
-                        "FAKEOUT_RECLAIM_INVALIDATED_BY_LATER_CANDLE_CLOSE")
+                fakeout(
+                        true,
+                        "BEARISH",
+                        "FAKEOUT_RECLAIM_INVALIDATED_BY_LATER_CANDLE_CLOSE"
+                )
         );
 
         assertEquals("PROVISIONAL", result.status());
@@ -320,19 +355,36 @@ class ForexPulseForecastingEngineTest {
     }
 
     @Test
-    void detectedButUnconfirmedFlipMustNotConfirmWithPullback()
+    void unconfirmedFlipMustNotConfirmWithFakeout()
             throws Exception {
 
         var result = evaluate(
-                pullback(true, "BULLISH", CONFIRMED_PULLBACK_UP),
-                flip(true, "BULLISH",
-                        "ROLE_REVERSAL_DETECTED_BUT_LATEST_CLOSE_DID_NOT_HOLD_FLIPPED_LEVEL"),
+                flip(
+                        true,
+                        "BULLISH",
+                        "ROLE_REVERSAL_DETECTED_BUT_LATEST_CLOSE_DID_NOT_HOLD_FLIPPED_LEVEL"
+                ),
                 null,
-                null
+                fakeout(true, "BULLISH", CONFIRMED_FAKEOUT_UP)
         );
 
         assertEquals("PROVISIONAL", result.status());
         assertEquals("UP", result.direction());
         assertEquals(1, result.confirmedEvidence().size());
+    }
+
+    @Test
+    void flipAndFakeoutWithDifferentDirectionsMustNotConfirm()
+            throws Exception {
+
+        var result = evaluate(
+                flip(true, "BULLISH", CONFIRMED_FLIP),
+                null,
+                fakeout(true, "BEARISH", CONFIRMED_FAKEOUT_DOWN)
+        );
+
+        assertEquals("MIXED", result.status());
+        assertEquals("MIXED", result.direction());
+        assertEquals(2, result.confirmedEvidence().size());
     }
 }
