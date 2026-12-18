@@ -13,6 +13,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 class LiquidityAnalysisServiceTest {
@@ -26,7 +27,7 @@ class LiquidityAnalysisServiceTest {
     }
 
     @Test
-    void shouldDetectBearishSweepOfEqualHighs() {
+    void shouldDetectBearishSweepOfEqualHighsWithinLastThreeCandles() {
 
         OffsetDateTime baseTime =
                 OffsetDateTime.parse("2026-12-01T00:00:00Z");
@@ -39,7 +40,7 @@ class LiquidityAnalysisServiceTest {
             BigDecimal high = decimal("101");
             BigDecimal close = decimal("100");
 
-            if (i == 20) {
+            if (i == 23) {
                 high = decimal("111");
                 close = decimal("109");
             }
@@ -75,10 +76,15 @@ class LiquidityAnalysisServiceTest {
                 0,
                 decimal("110").compareTo(result.latestSweep().sweptLevel())
         );
+
+        assertEquals(
+                baseTime.plusMinutes(23 * 15L),
+                result.latestSweep().candleTime()
+        );
     }
 
     @Test
-    void shouldDetectBullishSweepOfEqualLows() {
+    void shouldDetectBullishSweepOfEqualLowsWithinLastThreeCandles() {
 
         OffsetDateTime baseTime =
                 OffsetDateTime.parse("2026-12-02T00:00:00Z");
@@ -91,7 +97,7 @@ class LiquidityAnalysisServiceTest {
             BigDecimal low = decimal("99");
             BigDecimal close = decimal("100");
 
-            if (i == 20) {
+            if (i == 23) {
                 low = decimal("89");
                 close = decimal("91");
             }
@@ -126,6 +132,127 @@ class LiquidityAnalysisServiceTest {
         assertEquals(
                 0,
                 decimal("90").compareTo(result.latestSweep().sweptLevel())
+        );
+
+        assertEquals(
+                baseTime.plusMinutes(23 * 15L),
+                result.latestSweep().candleTime()
+        );
+    }
+
+    @Test
+    void shouldIgnoreHistoricalSweepOutsideLastThreeCandles() {
+
+        OffsetDateTime baseTime =
+                OffsetDateTime.parse("2026-12-03T00:00:00Z");
+
+        List<MarketPrice> candles = new ArrayList<>();
+
+        for (int i = 0; i < 25; i++) {
+            OffsetDateTime time = baseTime.plusMinutes(i * 15L);
+
+            BigDecimal high = decimal("101");
+            BigDecimal close = decimal("100");
+
+            // This sweep is historical, not within the latest
+            // three candles (22, 23, and 24).
+            if (i == 20) {
+                high = decimal("111");
+                close = decimal("109");
+            }
+
+            candles.add(createCandle(
+                    time, decimal("100"), high,
+                    decimal("99"), close
+            ));
+        }
+
+        List<MarketTrendService.SwingPoint> swings = List.of(
+                new MarketTrendService.SwingPoint(
+                        "HIGH", "HH", decimal("110"),
+                        baseTime.plusMinutes(5 * 15L)
+                ),
+                new MarketTrendService.SwingPoint(
+                        "HIGH", "LH", decimal("110"),
+                        baseTime.plusMinutes(10 * 15L)
+                )
+        );
+
+        LiquidityAnalysisService.LiquidityResult result =
+                analyze(candles, swings, baseTime);
+
+        assertNotNull(result.latestSweep());
+
+        assertEquals(
+                LiquidityAnalysisService.SweepDirection.NONE,
+                result.latestSweep().direction()
+        );
+
+        assertEquals(
+                null,
+                result.latestSweep().sweptLevel()
+        );
+
+        assertEquals(
+                baseTime.plusMinutes(24 * 15L),
+                result.latestSweep().candleTime()
+        );
+
+        // Historical swept-level classification is preserved.
+        assertEquals(1, result.reservedLevels().size());
+
+        assertTrue(
+                !result.reservedLevels().get(0).active()
+        );
+    }
+
+    @Test
+    void shouldDetectMostRecentSweepWhenMultipleRecentSweepsExist() {
+
+        OffsetDateTime baseTime =
+                OffsetDateTime.parse("2026-12-04T00:00:00Z");
+
+        List<MarketPrice> candles = new ArrayList<>();
+
+        for (int i = 0; i < 25; i++) {
+            OffsetDateTime time = baseTime.plusMinutes(i * 15L);
+
+            BigDecimal high = decimal("101");
+            BigDecimal close = decimal("100");
+
+            if (i == 22 || i == 24) {
+                high = decimal("111");
+                close = decimal("109");
+            }
+
+            candles.add(createCandle(
+                    time, decimal("100"), high,
+                    decimal("99"), close
+            ));
+        }
+
+        List<MarketTrendService.SwingPoint> swings = List.of(
+                new MarketTrendService.SwingPoint(
+                        "HIGH", "HH", decimal("110"),
+                        baseTime.plusMinutes(5 * 15L)
+                ),
+                new MarketTrendService.SwingPoint(
+                        "HIGH", "LH", decimal("110"),
+                        baseTime.plusMinutes(10 * 15L)
+                )
+        );
+
+        LiquidityAnalysisService.LiquidityResult result =
+                analyze(candles, swings, baseTime);
+
+        assertEquals(
+                LiquidityAnalysisService.SweepDirection.BEARISH,
+                result.latestSweep().direction()
+        );
+
+        assertEquals(
+                baseTime.plusMinutes(24 * 15L),
+                result.latestSweep().candleTime()
         );
     }
 

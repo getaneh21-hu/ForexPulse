@@ -16,6 +16,8 @@ import java.util.Locale;
 @Transactional(readOnly = true)
 public class FakeoutDetectionService {
 
+    private static final int RECENT_CANDLE_WINDOW = 3;
+
     private final LiquidityAnalysisService liquidityAnalysisService;
     private final MarketTrendService marketTrendService;
 
@@ -141,7 +143,7 @@ public class FakeoutDetectionService {
         List<MarketPrice> candles =
                 getChronologicalCandles(context);
 
-        if (candles.isEmpty()) {
+        if (candles.size() < RECENT_CANDLE_WINDOW) {
             return result(
                     symbol,
                     timeframe,
@@ -152,7 +154,11 @@ public class FakeoutDetectionService {
             );
         }
 
-        MarketPrice sweepCandle = candles.stream()
+        // Only the latest three valid candles can produce a fresh fakeout.
+        List<MarketPrice> recentCandles =
+                getRecentCandles(candles);
+
+        MarketPrice sweepCandle = recentCandles.stream()
                 .filter(candle ->
                         candle.getCandleTime().isEqual(
                                 sweep.candleTime()
@@ -167,7 +173,7 @@ public class FakeoutDetectionService {
                     timeframe,
                     false,
                     direction,
-                    "SWEEP_CANDLE_NOT_AVAILABLE_OR_INVALID",
+                    "LIQUIDITY_SWEEP_NOT_WITHIN_LAST_3_CANDLES",
                     sweep.sweptLevel()
             );
         }
@@ -214,21 +220,15 @@ public class FakeoutDetectionService {
         }
 
         /*
-         * MarketTrendService supplies completed candles.
-         * Only candles after the sweep candle are checked here.
-         *
-         * A later close beyond the swept level invalidates
-         * the original reclaim.
+         * Only subsequent candles within the recent window
+         * can invalidate the current fakeout.
          */
-        List<MarketPrice> subsequentCandles = candles.stream()
+        boolean reclaimInvalidated = recentCandles.stream()
                 .filter(candle ->
                         candle.getCandleTime().isAfter(
                                 sweep.candleTime()
                         )
                 )
-                .toList();
-
-        boolean reclaimInvalidated = subsequentCandles.stream()
                 .anyMatch(candle ->
                         bullish
                                 ? candle.getClose().compareTo(level) <= 0
@@ -263,6 +263,22 @@ public class FakeoutDetectionService {
                 direction,
                 reason,
                 level
+        );
+    }
+
+    private List<MarketPrice> getRecentCandles(
+            List<MarketPrice> chronologicalCandles) {
+
+        int startIndex = Math.max(
+                0,
+                chronologicalCandles.size() - RECENT_CANDLE_WINDOW
+        );
+
+        return new ArrayList<>(
+                chronologicalCandles.subList(
+                        startIndex,
+                        chronologicalCandles.size()
+                )
         );
     }
 

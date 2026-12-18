@@ -24,6 +24,8 @@ public class LiquidityAnalysisService {
     private static final int MAX_ACTIVE_LEVELS = 3;
     private static final int MAX_SWEPT_LEVELS = 3;
 
+    private static final int RECENT_SWEEP_CANDLES = 3;
+
     private static final int EQUAL_LEVEL_TOLERANCE_BPS = 10;
 
     private static final BigDecimal BASIS_POINTS =
@@ -96,6 +98,7 @@ public class LiquidityAnalysisService {
         List<LiquidityLevel> detectedLevels =
                 detectEqualLevels(context.allSwingPoints());
 
+        // Historical evaluation is intentionally preserved.
         List<LiquidityLevel> evaluatedLevels =
                 evaluateLiquidityLevels(
                         chronological,
@@ -125,9 +128,14 @@ public class LiquidityAnalysisService {
                         .limit(MAX_SWEPT_LEVELS)
                         .toList();
 
+        // Current sweep detection only examines the latest
+        // three distinct completed candle timestamps.
+        List<MarketPrice> recentCandles =
+                getRecentSweepCandles(chronological);
+
         SweepResult latestSweep =
                 detectLatestSweep(
-                        chronological,
+                        recentCandles,
                         evaluatedLevels
                 );
 
@@ -164,6 +172,49 @@ public class LiquidityAnalysisService {
                         MarketPrice::getCandleTime
                 ))
                 .toList();
+    }
+
+    /**
+     * Returns the latest three distinct valid completed candle timestamps.
+     *
+     * The input list must already be chronological.
+     * Duplicate timestamps are counted only once.
+     */
+    private List<MarketPrice> getRecentSweepCandles(
+            List<MarketPrice> chronologicalCandles) {
+
+        if (chronologicalCandles == null
+                || chronologicalCandles.isEmpty()) {
+            return List.of();
+        }
+
+        List<MarketPrice> distinctCandles = new ArrayList<>();
+
+        OffsetDateTime previousTime = null;
+
+        for (MarketPrice candle : chronologicalCandles) {
+
+            OffsetDateTime candleTime = candle.getCandleTime();
+
+            if (previousTime == null
+                    || !previousTime.equals(candleTime)) {
+
+                distinctCandles.add(candle);
+                previousTime = candleTime;
+            }
+        }
+
+        int startIndex = Math.max(
+                0,
+                distinctCandles.size() - RECENT_SWEEP_CANDLES
+        );
+
+        return List.copyOf(
+                distinctCandles.subList(
+                        startIndex,
+                        distinctCandles.size()
+                )
+        );
     }
 
     private boolean hasValidOhlc(MarketPrice candle) {
@@ -335,6 +386,12 @@ public class LiquidityAnalysisService {
         ));
     }
 
+    /**
+     * Historical liquidity-level evaluation.
+     *
+     * A level remains classified as swept if any later
+     * historical candle swept it.
+     */
     private List<LiquidityLevel> evaluateLiquidityLevels(
             List<MarketPrice> candles,
             List<LiquidityLevel> levels) {
@@ -399,22 +456,23 @@ public class LiquidityAnalysisService {
     }
 
     /**
-     * Finds the latest sweep by candle time.
+     * Finds the latest sweep inside the supplied recent candle window.
+     *
      * A sweep is supporting evidence, never an independent
      * BUY or SELL forecast.
      */
     private SweepResult detectLatestSweep(
-            List<MarketPrice> candles,
+            List<MarketPrice> recentCandles,
             List<LiquidityLevel> levels) {
 
-        if (candles.isEmpty() || levels.isEmpty()) {
-            return noSweep(candles);
+        if (recentCandles.isEmpty() || levels.isEmpty()) {
+            return noSweep(recentCandles);
         }
 
         MarketPrice latestSweepCandle = null;
         LiquidityLevel latestSweptLevel = null;
 
-        for (MarketPrice candle : candles) {
+        for (MarketPrice candle : recentCandles) {
 
             for (LiquidityLevel level : levels) {
 
@@ -438,7 +496,7 @@ public class LiquidityAnalysisService {
         }
 
         if (latestSweepCandle == null || latestSweptLevel == null) {
-            return noSweep(candles);
+            return noSweep(recentCandles);
         }
 
         SweepDirection direction =
@@ -466,7 +524,9 @@ public class LiquidityAnalysisService {
                 SweepDirection.NONE,
                 null,
                 latestTime,
-                "No liquidity sweep detected."
+                "No recent liquidity sweep detected within the last "
+                        + RECENT_SWEEP_CANDLES
+                        + " completed candles."
         );
     }
 

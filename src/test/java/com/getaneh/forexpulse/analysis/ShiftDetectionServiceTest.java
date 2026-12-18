@@ -51,7 +51,7 @@ class ShiftDetectionServiceTest {
     }
 
     @Test
-    void shouldConfirmBearishShiftAfterBullishTrendAndBearishSweep() {
+    void shouldConfirmBearishShiftAfterBullishTrendAndFreshBearishSweep() {
 
         MarketTrendService.MarketAnalysisContext context =
                 bullishTrendContext(successfulBearishShiftCandles());
@@ -72,7 +72,7 @@ class ShiftDetectionServiceTest {
     }
 
     @Test
-    void shouldConfirmBullishShiftAfterBearishTrendAndBullishSweep() {
+    void shouldConfirmBullishShiftAfterBearishTrendAndFreshBullishSweep() {
 
         MarketTrendService.MarketAnalysisContext context =
                 bearishTrendContext(successfulBullishShiftCandles());
@@ -87,7 +87,6 @@ class ShiftDetectionServiceTest {
                 result.detected(),
                 "Reason: " + result.reason()
                         + ", direction: " + result.direction()
-                        + ", reference level: " + result.referenceLevel()
         );
 
         assertEquals("BULLISH", result.direction());
@@ -256,6 +255,29 @@ class ShiftDetectionServiceTest {
     }
 
     @Test
+    void shouldRejectWhenSweepCandleIsOutsideRecentWindow() {
+
+        List<MarketPrice> candles = List.of(
+                candle(3, "102", "104", "97", "98"),
+                candle(2, "108", "112", "107", "109"),
+                candle(1, "101", "105", "99", "102"),
+                candle(0, "103", "106", "101", "104")
+        );
+
+        ShiftDetectionService.ShiftResult result =
+                shiftDetectionService.analyze(
+                        bullishTrendContext(candles),
+                        liquidity(SweepDirection.BEARISH, BASE)
+                );
+
+        assertFalse(result.detected());
+        assertEquals(
+                "LIQUIDITY_SWEEP_NOT_WITHIN_LAST_3_CANDLES",
+                result.reason()
+        );
+    }
+
+    @Test
     void shouldRejectWhenSweepCandleIsUnavailable() {
 
         List<MarketPrice> candles = List.of(
@@ -272,7 +294,7 @@ class ShiftDetectionServiceTest {
 
         assertFalse(result.detected());
         assertEquals(
-                "SWEEP_CANDLE_NOT_AVAILABLE_OR_INVALID",
+                "LIQUIDITY_SWEEP_NOT_WITHIN_LAST_3_CANDLES",
                 result.reason()
         );
     }
@@ -322,7 +344,7 @@ class ShiftDetectionServiceTest {
     }
 
     @Test
-    void shouldRejectOppositeSweepWithoutStructuralBreak() {
+    void shouldRejectOppositeSweepWithoutFreshStructuralBreak() {
 
         List<MarketPrice> candles = List.of(
                 candle(0, "101", "105", "99", "102"),
@@ -335,6 +357,29 @@ class ShiftDetectionServiceTest {
                 shiftDetectionService.analyze(
                         bullishTrendContext(candles),
                         liquidity(SweepDirection.BEARISH, BASE.plusMinutes(1))
+                );
+
+        assertFalse(result.detected());
+        assertEquals(
+                "OPPOSITE_SWEEP_WITHOUT_POST_SWEEP_STRUCTURAL_BREAK",
+                result.reason()
+        );
+    }
+
+    @Test
+    void shouldRejectWhenStructuralBreakHappenedBeforeSweep() {
+
+        List<MarketPrice> candles = List.of(
+                candle(0, "101", "105", "99", "102"),
+                candle(1, "102", "104", "97", "98"),
+                candle(2, "108", "112", "107", "109"),
+                candle(3, "105", "108", "103", "105")
+        );
+
+        ShiftDetectionService.ShiftResult result =
+                shiftDetectionService.analyze(
+                        bullishTrendContext(candles),
+                        liquidity(SweepDirection.BEARISH, BASE.plusMinutes(2))
                 );
 
         assertFalse(result.detected());
@@ -398,7 +443,6 @@ class ShiftDetectionServiceTest {
     }
 
     private List<MarketPrice> successfulBearishShiftCandles() {
-        // Intentionally newest-first to test chronological sorting.
         return List.of(
                 candle(2, "102", "104", "97", "98"),
                 candle(1, "108", "112", "107", "109"),
@@ -407,7 +451,6 @@ class ShiftDetectionServiceTest {
     }
 
     private List<MarketPrice> successfulBullishShiftCandles() {
-        // Intentionally newest-first to test chronological sorting.
         return List.of(
                 candle(2, "198", "203", "197", "202"),
                 candle(1, "192", "194", "188", "191"),

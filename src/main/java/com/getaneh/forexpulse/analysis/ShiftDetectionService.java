@@ -16,6 +16,8 @@ import java.util.Locale;
 @Transactional(readOnly = true)
 public class ShiftDetectionService {
 
+    private static final int RECENT_CANDLE_WINDOW = 3;
+
     private final MarketTrendService marketTrendService;
     private final LiquidityAnalysisService liquidityAnalysisService;
 
@@ -95,6 +97,36 @@ public class ShiftDetectionService {
             );
         }
 
+        List<MarketPrice> candles = getChronologicalCandles(context);
+
+        if (candles.size() < RECENT_CANDLE_WINDOW) {
+            return result(
+                    symbol, timeframe, false, "NEUTRAL",
+                    "INSUFFICIENT_VALID_CANDLES",
+                    null
+            );
+        }
+
+        // Only the latest three valid candles can create a fresh Shift.
+        List<MarketPrice> recentCandles =
+                getRecentCandles(candles);
+
+        // The liquidity sweep must itself be recent.
+        MarketPrice sweepCandle = recentCandles.stream()
+                .filter(candle ->
+                        candle.getCandleTime().isEqual(sweep.candleTime())
+                )
+                .findFirst()
+                .orElse(null);
+
+        if (sweepCandle == null) {
+            return result(
+                    symbol, timeframe, false, "NEUTRAL",
+                    "LIQUIDITY_SWEEP_NOT_WITHIN_LAST_3_CANDLES",
+                    sweep.sweptLevel()
+            );
+        }
+
         String previousTrend =
                 normalizeTrendDirection(trend.direction());
 
@@ -144,31 +176,6 @@ public class ShiftDetectionService {
                     symbol, timeframe, false, "NEUTRAL",
                     "REFERENCE_SWING_DOES_NOT_PRECEDE_LIQUIDITY_SWEEP",
                     referenceSwing.price()
-            );
-        }
-
-        List<MarketPrice> candles = getChronologicalCandles(context);
-
-        if (candles.size() < 3) {
-            return result(
-                    symbol, timeframe, false, "NEUTRAL",
-                    "INSUFFICIENT_VALID_CANDLES",
-                    referenceSwing.price()
-            );
-        }
-
-        MarketPrice sweepCandle = candles.stream()
-                .filter(candle ->
-                        candle.getCandleTime().isEqual(sweep.candleTime())
-                )
-                .findFirst()
-                .orElse(null);
-
-        if (sweepCandle == null) {
-            return result(
-                    symbol, timeframe, false, "NEUTRAL",
-                    "SWEEP_CANDLE_NOT_AVAILABLE_OR_INVALID",
-                    sweep.sweptLevel()
             );
         }
 
@@ -225,8 +232,11 @@ public class ShiftDetectionService {
          *
          * A bearish previous trend shifts bullish when a later
          * candle closes above the confirmed swing high.
+         *
+         * The structural break must also occur within the
+         * latest three valid candles.
          */
-        MarketPrice confirmingCandle = candles.stream()
+        MarketPrice confirmingCandle = recentCandles.stream()
                 .filter(candle ->
                         candle.getCandleTime().isAfter(sweep.candleTime())
                 )
@@ -250,7 +260,11 @@ public class ShiftDetectionService {
             );
         }
 
-        boolean breakInvalidated = candles.stream()
+        /*
+         * The structural break must remain valid through
+         * the latest completed candle.
+         */
+        boolean breakInvalidated = recentCandles.stream()
                 .filter(candle ->
                         candle.getCandleTime().isAfter(
                                 confirmingCandle.getCandleTime()
@@ -284,6 +298,22 @@ public class ShiftDetectionService {
                 shiftDirection,
                 "STRUCTURAL_SHIFT_CONFIRMED_AFTER_OPPOSITE_LIQUIDITY_SWEEP_AND_SWING_BREAK",
                 referenceSwing.price()
+        );
+    }
+
+    private List<MarketPrice> getRecentCandles(
+            List<MarketPrice> chronologicalCandles) {
+
+        int startIndex = Math.max(
+                0,
+                chronologicalCandles.size() - RECENT_CANDLE_WINDOW
+        );
+
+        return new ArrayList<>(
+                chronologicalCandles.subList(
+                        startIndex,
+                        chronologicalCandles.size()
+                )
         );
     }
 

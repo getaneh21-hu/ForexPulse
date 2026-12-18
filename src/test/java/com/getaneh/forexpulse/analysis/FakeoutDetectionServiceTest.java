@@ -44,23 +44,18 @@ class FakeoutDetectionServiceTest {
     }
 
     @Test
-    void shouldConfirmBullishFakeoutAfterSellSideSweepAndReclaim() {
+    void shouldConfirmBullishFakeoutAfterFreshSellSideSweepAndReclaim() {
 
-        var context = contextWith(
-                List.of(
-                        candle(2, "194", "198", "192", "196"),
-                        candle(1, "192", "194", "188", "191"),
-                        candle(0, "198", "201", "195", "199")
+        var context = contextWith(successfulBullishCandles());
+
+        var result = service.analyze(
+                context,
+                liquidityWith(
+                        LiquidityAnalysisService.SweepDirection.BULLISH,
+                        BULLISH_LEVEL,
+                        BASE.plusMinutes(1)
                 )
         );
-
-        var liquidity = liquidityWith(
-                LiquidityAnalysisService.SweepDirection.BULLISH,
-                BULLISH_LEVEL,
-                BASE.plusMinutes(1)
-        );
-
-        var result = service.analyze(context, liquidity);
 
         assertTrue(result.detected());
         assertEquals("BULLISH", result.direction());
@@ -77,7 +72,7 @@ class FakeoutDetectionServiceTest {
     }
 
     @Test
-    void shouldConfirmBearishFakeoutAfterBuySideSweepAndReclaim() {
+    void shouldConfirmBearishFakeoutAfterFreshBuySideSweepAndReclaim() {
 
         var context = contextWith(
                 List.of(
@@ -87,13 +82,14 @@ class FakeoutDetectionServiceTest {
                 )
         );
 
-        var liquidity = liquidityWith(
-                LiquidityAnalysisService.SweepDirection.BEARISH,
-                BEARISH_LEVEL,
-                BASE.plusMinutes(1)
+        var result = service.analyze(
+                context,
+                liquidityWith(
+                        LiquidityAnalysisService.SweepDirection.BEARISH,
+                        BEARISH_LEVEL,
+                        BASE.plusMinutes(1)
+                )
         );
-
-        var result = service.analyze(context, liquidity);
 
         assertTrue(result.detected());
         assertEquals("BEARISH", result.direction());
@@ -102,6 +98,59 @@ class FakeoutDetectionServiceTest {
                 result.reason()
         );
         assertEquals(BEARISH_LEVEL, result.liquidityLevel());
+    }
+
+    @Test
+    void shouldRejectOldBullishSweepOutsideRecentThreeCandles() {
+
+        var candles = List.of(
+                candle(4, "194", "198", "192", "196"),
+                candle(3, "192", "194", "188", "191"),
+                candle(2, "198", "201", "195", "199"),
+                candle(1, "199", "202", "196", "200")
+        );
+
+        var result = service.analyze(
+                contextWith(candles),
+                liquidityWith(
+                        LiquidityAnalysisService.SweepDirection.BULLISH,
+                        BULLISH_LEVEL,
+                        BASE.plusMinutes(1)
+                )
+        );
+
+        assertFalse(result.detected());
+        assertEquals("BULLISH", result.direction());
+        assertEquals(
+                "LIQUIDITY_SWEEP_NOT_WITHIN_LAST_3_CANDLES",
+                result.reason()
+        );
+    }
+
+    @Test
+    void shouldRejectOldBearishSweepOutsideRecentThreeCandles() {
+
+        var candles = List.of(
+                candle(4, "105", "108", "102", "106"),
+                candle(3, "108", "112", "106", "109"),
+                candle(2, "105", "108", "102", "106"),
+                candle(1, "104", "107", "101", "105")
+        );
+
+        var result = service.analyze(
+                contextWith(candles),
+                liquidityWith(
+                        LiquidityAnalysisService.SweepDirection.BEARISH,
+                        BEARISH_LEVEL,
+                        BASE.plusMinutes(1)
+                )
+        );
+
+        assertFalse(result.detected());
+        assertEquals(
+                "LIQUIDITY_SWEEP_NOT_WITHIN_LAST_3_CANDLES",
+                result.reason()
+        );
     }
 
     @Test
@@ -124,11 +173,9 @@ class FakeoutDetectionServiceTest {
     @Test
     void shouldReturnNeutralWhenLatestSweepIsNull() {
 
-        var liquidity = liquidityWith(null);
-
         var result = service.analyze(
                 contextWith(successfulBullishCandles()),
-                liquidity
+                liquidityWith((LiquidityAnalysisService.SweepResult) null)
         );
 
         assertFalse(result.detected());
@@ -142,15 +189,13 @@ class FakeoutDetectionServiceTest {
     @Test
     void shouldReturnNeutralWhenSweepDirectionIsNone() {
 
-        var liquidity = liquidityWith(
-                LiquidityAnalysisService.SweepDirection.NONE,
-                BULLISH_LEVEL,
-                BASE.plusMinutes(1)
-        );
-
         var result = service.analyze(
                 contextWith(successfulBullishCandles()),
-                liquidity
+                liquidityWith(
+                        LiquidityAnalysisService.SweepDirection.NONE,
+                        BULLISH_LEVEL,
+                        BASE.plusMinutes(1)
+                )
         );
 
         assertFalse(result.detected());
@@ -208,15 +253,13 @@ class FakeoutDetectionServiceTest {
     @Test
     void shouldReturnInsufficientDataWhenCandlesAreEmpty() {
 
-        var liquidity = liquidityWith(
-                LiquidityAnalysisService.SweepDirection.BULLISH,
-                BULLISH_LEVEL,
-                BASE.plusMinutes(1)
-        );
-
         var result = service.analyze(
                 contextWith(List.of()),
-                liquidity
+                liquidityWith(
+                        LiquidityAnalysisService.SweepDirection.BULLISH,
+                        BULLISH_LEVEL,
+                        BASE.plusMinutes(1)
+                )
         );
 
         assertFalse(result.detected());
@@ -229,20 +272,18 @@ class FakeoutDetectionServiceTest {
     @Test
     void shouldRejectWhenSweepCandleIsUnavailable() {
 
-        var liquidity = liquidityWith(
-                LiquidityAnalysisService.SweepDirection.BULLISH,
-                BULLISH_LEVEL,
-                BASE.plusMinutes(10)
-        );
-
         var result = service.analyze(
                 contextWith(successfulBullishCandles()),
-                liquidity
+                liquidityWith(
+                        LiquidityAnalysisService.SweepDirection.BULLISH,
+                        BULLISH_LEVEL,
+                        BASE.plusMinutes(10)
+                )
         );
 
         assertFalse(result.detected());
         assertEquals(
-                "SWEEP_CANDLE_NOT_AVAILABLE_OR_INVALID",
+                "LIQUIDITY_SWEEP_NOT_WITHIN_LAST_3_CANDLES",
                 result.reason()
         );
     }
@@ -398,7 +439,7 @@ class FakeoutDetectionServiceTest {
 
         assertFalse(result.detected());
         assertEquals(
-                "SWEEP_CANDLE_NOT_AVAILABLE_OR_INVALID",
+                "INSUFFICIENT_CANDLE_DATA",
                 result.reason()
         );
     }
@@ -538,7 +579,9 @@ class FakeoutDetectionServiceTest {
             OffsetDateTime candleTime) {
 
         if (direction == null) {
-            return liquidityWith((LiquidityAnalysisService.SweepResult) null);
+            return liquidityWith(
+                    (LiquidityAnalysisService.SweepResult) null
+            );
         }
 
         return liquidityWith(
