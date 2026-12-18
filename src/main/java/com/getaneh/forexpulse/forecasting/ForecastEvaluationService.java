@@ -158,7 +158,6 @@ public class ForecastEvaluationService {
                         )
                         .orElse(null);
 
-        // Missing market data must never be counted as incorrect.
         if (actualCandle == null) {
             return false;
         }
@@ -176,10 +175,10 @@ public class ForecastEvaluationService {
             return false;
         }
 
-        String actualDirection;
-
         int comparison =
                 actualPrice.compareTo(referencePrice);
+
+        String actualDirection;
 
         if (comparison > 0) {
             actualDirection = "UP";
@@ -190,23 +189,31 @@ public class ForecastEvaluationService {
         }
 
         String predictedDirection =
-                forecast.getPredictedDirection()
-                        .trim()
-                        .toUpperCase(Locale.ROOT);
-
-        String evaluationResult;
-
-        if ("NEUTRAL".equals(predictedDirection)) {
-            evaluationResult = "NEUTRAL";
-        } else if (predictedDirection.equals(actualDirection)) {
-            evaluationResult = "CORRECT";
-        } else {
-            evaluationResult = "INCORRECT";
-        }
+                forecast.getPredictedDirection() == null
+                        ? "NEUTRAL"
+                        : forecast.getPredictedDirection()
+                                .trim()
+                                .toUpperCase(Locale.ROOT);
 
         forecast.setActualPrice(actualPrice);
         forecast.setActualDirection(actualDirection);
-        forecast.setEvaluationResult(evaluationResult);
+
+        // Database accepts only CORRECT and INCORRECT.
+        // Neutral forecasts are recorded without a result classification.
+        if ("NEUTRAL".equals(predictedDirection)) {
+
+            forecast.setEvaluationResult(null);
+
+        } else if (predictedDirection.equals(actualDirection)) {
+
+            forecast.setEvaluationResult("CORRECT");
+
+        } else {
+
+            forecast.setEvaluationResult("INCORRECT");
+        }
+
+        // Mark evaluated so the same neutral forecast is not processed again.
         forecast.setEvaluatedAt(now);
 
         forecastRepository.save(forecast);
@@ -217,7 +224,7 @@ public class ForecastEvaluationService {
                 timeframe,
                 predictedDirection,
                 actualDirection,
-                evaluationResult
+                forecast.getEvaluationResult()
         );
 
         return true;

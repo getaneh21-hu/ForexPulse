@@ -20,6 +20,24 @@ public class ForexPulseForecastingEngine {
 
     private static final int MINIMUM_CONFIRMED_EVIDENCE = 2;
 
+    private static final String CONFIRMED_BULLISH_PULLBACK =
+            "CONFIRMED_BULLISH_PULLBACK";
+
+    private static final String CONFIRMED_BEARISH_PULLBACK =
+            "CONFIRMED_BEARISH_PULLBACK";
+
+    private static final String CONFIRMED_FLIP =
+            "ROLE_REVERSAL_CONFIRMED_AND_LATEST_CLOSE_HOLDS_FLIPPED_LEVEL";
+
+    private static final String CONFIRMED_SHIFT =
+            "STRUCTURAL_SHIFT_CONFIRMED_AFTER_OPPOSITE_LIQUIDITY_SWEEP_AND_SWING_BREAK";
+
+    private static final String CONFIRMED_BULLISH_FAKEOUT =
+            "BULLISH_FAKEOUT_CONFIRMED_AFTER_SELL_SIDE_SWEEP_AND_RECLAIM";
+
+    private static final String CONFIRMED_BEARISH_FAKEOUT =
+            "BEARISH_FAKEOUT_CONFIRMED_AFTER_BUY_SIDE_SWEEP_AND_RECLAIM";
+
     private final MarketTrendService marketTrendService;
     private final SupportResistanceService supportResistanceService;
     private final LiquidityAnalysisService liquidityAnalysisService;
@@ -91,15 +109,14 @@ public class ForexPulseForecastingEngine {
     /**
      * Performs one complete analysis per timeframe.
      *
-     * Strategy 2 uses:
-     * - Liquidity
-     * - Fakeout
-     * - Pullback
-     * - Flip
-     * - Shift
-     * - Support and resistance as key-level context.
+     * Strategy 2 independently evaluates:
+     * - Confirmed pullback
+     * - Confirmed support/resistance flip
+     * - Confirmed liquidity shift
+     * - Confirmed fakeout
      *
-     * Strategy 1 is informational only.
+     * Shift and fakeout share one liquidity-event evidence category.
+     * Strategy 1 market trend is informational context only.
      */
     public TimeframeForecast analyzeTimeframe(
             String symbol,
@@ -162,7 +179,6 @@ public class ForexPulseForecastingEngine {
                         liquidity
                 );
 
-        // Strategy 2 independently determines the direction.
         Strategy2Decision strategy2Decision = evaluateStrategy2(
                 pullback,
                 flip,
@@ -187,8 +203,10 @@ public class ForexPulseForecastingEngine {
     }
 
     /**
-     * Strategy 2 independently evaluates directional evidence.
-     * Strategy 1 is not used in this decision.
+     * Evaluates only genuinely confirmed Strategy 2 evidence.
+     *
+     * Pullback and flip are independent evidence categories.
+     * Shift and fakeout share one liquidity-event category.
      */
     private Strategy2Decision evaluateStrategy2(
             PullbackAnalysisService.PullbackResult pullback,
@@ -199,11 +217,8 @@ public class ForexPulseForecastingEngine {
         List<String> bullishEvidence = new ArrayList<>();
         List<String> bearishEvidence = new ArrayList<>();
 
-        // Only confirmed pullbacks count.
-        if (pullback != null
-                && pullback.detected()
-                && pullback.reason() != null
-                && pullback.reason().startsWith("CONFIRMED_")) {
+        // 1. Confirmed pullback only.
+        if (isConfirmedPullback(pullback)) {
 
             addEvidence(
                     pullback.direction(),
@@ -213,8 +228,9 @@ public class ForexPulseForecastingEngine {
             );
         }
 
-        // Confirmed support/resistance role reversal.
-        if (flip != null && flip.detected()) {
+        // 2. Confirmed support/resistance flip only.
+        if (isConfirmedFlip(flip)) {
+
             addEvidence(
                     flip.direction(),
                     "CONFIRMED_FLIP",
@@ -223,25 +239,13 @@ public class ForexPulseForecastingEngine {
             );
         }
 
-        // Confirmed structural shift.
-        if (shift != null && shift.detected()) {
-            addEvidence(
-                    shift.direction(),
-                    "CONFIRMED_SHIFT",
-                    bullishEvidence,
-                    bearishEvidence
-            );
-        }
-
-        // Confirmed liquidity sweep and reclaim.
-        if (fakeout != null && fakeout.detected()) {
-            addEvidence(
-                    fakeout.direction(),
-                    "CONFIRMED_FAKEOUT",
-                    bullishEvidence,
-                    bearishEvidence
-            );
-        }
+        // 3. Confirmed liquidity-event evidence.
+        addLiquidityEventEvidence(
+                shift,
+                fakeout,
+                bullishEvidence,
+                bearishEvidence
+        );
 
         boolean hasBullishEvidence = !bullishEvidence.isEmpty();
         boolean hasBearishEvidence = !bearishEvidence.isEmpty();
@@ -250,7 +254,9 @@ public class ForexPulseForecastingEngine {
         evidence.addAll(bullishEvidence);
         evidence.addAll(bearishEvidence);
 
+        // No confirmed evidence.
         if (!hasBullishEvidence && !hasBearishEvidence) {
+
             return new Strategy2Decision(
                     "WAITING",
                     "NEUTRAL",
@@ -260,8 +266,9 @@ public class ForexPulseForecastingEngine {
             );
         }
 
-        // Opposing Strategy 2 evidence produces MIXED.
+        // Confirmed opposing evidence.
         if (hasBullishEvidence && hasBearishEvidence) {
+
             return new Strategy2Decision(
                     "MIXED",
                     "MIXED",
@@ -278,8 +285,10 @@ public class ForexPulseForecastingEngine {
                         ? bullishEvidence
                         : bearishEvidence;
 
-        // One confirmed component gives a provisional direction.
-        if (directionalEvidence.size() < MINIMUM_CONFIRMED_EVIDENCE) {
+        // One independent confirmed category.
+        if (directionalEvidence.size()
+                < MINIMUM_CONFIRMED_EVIDENCE) {
+
             return new Strategy2Decision(
                     "PROVISIONAL",
                     direction,
@@ -289,7 +298,7 @@ public class ForexPulseForecastingEngine {
             );
         }
 
-        // Two or more distinct components agree.
+        // Two or more independent confirmed categories agree.
         return new Strategy2Decision(
                 "CONFIRMED",
                 direction,
@@ -299,26 +308,185 @@ public class ForexPulseForecastingEngine {
         );
     }
 
+    /**
+     * A pullback is confirmed only when:
+     * - detected is true
+     * - reason exactly matches a confirmed pullback result
+     */
+    private boolean isConfirmedPullback(
+            PullbackAnalysisService.PullbackResult pullback) {
+
+        if (pullback == null || !pullback.detected()) {
+            return false;
+        }
+
+        return CONFIRMED_BULLISH_PULLBACK.equals(pullback.reason())
+                || CONFIRMED_BEARISH_PULLBACK.equals(pullback.reason());
+    }
+
+    /**
+     * A flip is confirmed only when:
+     * - detected is true
+     * - the role reversal is confirmed
+     * - the latest close holds the flipped level
+     */
+    private boolean isConfirmedFlip(
+            FlipDetectionService.FlipResult flip) {
+
+        return flip != null
+                && flip.detected()
+                && CONFIRMED_FLIP.equals(flip.reason());
+    }
+
+    /**
+     * A shift is confirmed only after:
+     * - an opposite liquidity sweep
+     * - reclaim of the swept level
+     * - a confirmed structural break
+     */
+    private boolean isConfirmedShift(
+            ShiftDetectionService.ShiftResult shift) {
+
+        return shift != null
+                && shift.detected()
+                && CONFIRMED_SHIFT.equals(shift.reason());
+    }
+
+    /**
+     * A fakeout is confirmed only after:
+     * - a genuine liquidity sweep
+     * - reclaim of the swept level
+     * - no invalidating later candle close
+     */
+    private boolean isConfirmedFakeout(
+            FakeoutDetectionService.FakeoutResult fakeout) {
+
+        if (fakeout == null || !fakeout.detected()) {
+            return false;
+        }
+
+        return CONFIRMED_BULLISH_FAKEOUT.equals(fakeout.reason())
+                || CONFIRMED_BEARISH_FAKEOUT.equals(fakeout.reason());
+    }
+
+    /**
+     * Shift and fakeout may describe the same liquidity event.
+     *
+     * When they agree, they count as ONE evidence category.
+     * When only one is confirmed, only that result counts.
+     * When both are confirmed but disagree, both directions
+     * are retained and Strategy 2 returns MIXED.
+     */
+    private void addLiquidityEventEvidence(
+            ShiftDetectionService.ShiftResult shift,
+            FakeoutDetectionService.FakeoutResult fakeout,
+            List<String> bullishEvidence,
+            List<String> bearishEvidence) {
+
+        boolean confirmedShift = isConfirmedShift(shift);
+        boolean confirmedFakeout = isConfirmedFakeout(fakeout);
+
+        if (!confirmedShift && !confirmedFakeout) {
+            return;
+        }
+
+        String shiftDirection = confirmedShift
+                ? normalizeEvidenceDirection(shift.direction())
+                : null;
+
+        String fakeoutDirection = confirmedFakeout
+                ? normalizeEvidenceDirection(fakeout.direction())
+                : null;
+
+        if (shiftDirection == null && fakeoutDirection == null) {
+            return;
+        }
+
+        // Both confirmed, but their directions disagree.
+        if (shiftDirection != null
+                && fakeoutDirection != null
+                && !shiftDirection.equals(fakeoutDirection)) {
+
+            addEvidence(
+                    shiftDirection,
+                    "CONFIRMED_SHIFT",
+                    bullishEvidence,
+                    bearishEvidence
+            );
+
+            addEvidence(
+                    fakeoutDirection,
+                    "CONFIRMED_FAKEOUT",
+                    bullishEvidence,
+                    bearishEvidence
+            );
+
+            return;
+        }
+
+        String direction = shiftDirection != null
+                ? shiftDirection
+                : fakeoutDirection;
+
+        String evidenceName;
+
+        if (shiftDirection != null && fakeoutDirection != null) {
+
+            evidenceName =
+                    "CONFIRMED_LIQUIDITY_EVENT_SHIFT_AND_FAKEOUT";
+
+        } else if (shiftDirection != null) {
+
+            evidenceName = "CONFIRMED_SHIFT";
+
+        } else {
+
+            evidenceName = "CONFIRMED_FAKEOUT";
+        }
+
+        addEvidence(
+                direction,
+                evidenceName,
+                bullishEvidence,
+                bearishEvidence
+        );
+    }
+
+    /**
+     * Converts supported evidence directions into UP or DOWN.
+     */
+    private String normalizeEvidenceDirection(String direction) {
+
+        if (direction == null || direction.isBlank()) {
+            return null;
+        }
+
+        return switch (direction.trim().toUpperCase(Locale.ROOT)) {
+            case "BULLISH", "UP" -> "UP";
+            case "BEARISH", "DOWN" -> "DOWN";
+            default -> null;
+        };
+    }
+
+    /**
+     * Adds evidence to the correct directional collection.
+     */
     private void addEvidence(
             String direction,
             String evidenceName,
             List<String> bullishEvidence,
             List<String> bearishEvidence) {
 
-        if (direction == null || direction.isBlank()) {
-            return;
-        }
+        String normalizedDirection =
+                normalizeEvidenceDirection(direction);
 
-        switch (direction.trim().toUpperCase(Locale.ROOT)) {
-            case "BULLISH", "UP" ->
-                    addUnique(bullishEvidence, evidenceName);
+        if ("UP".equals(normalizedDirection)) {
 
-            case "BEARISH", "DOWN" ->
-                    addUnique(bearishEvidence, evidenceName);
+            addUnique(bullishEvidence, evidenceName);
 
-            default -> {
-                // Ignore neutral or unsupported directions.
-            }
+        } else if ("DOWN".equals(normalizedDirection)) {
+
+            addUnique(bearishEvidence, evidenceName);
         }
     }
 

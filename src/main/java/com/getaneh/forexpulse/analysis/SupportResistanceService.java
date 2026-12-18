@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 
 @Service
@@ -19,7 +20,9 @@ import java.util.Set;
 public class SupportResistanceService {
 
     private static final int LEVEL_TOLERANCE_BPS = 10;
-    private static final BigDecimal BASIS_POINTS = BigDecimal.valueOf(10_000);
+    private static final BigDecimal BASIS_POINTS =
+            BigDecimal.valueOf(10_000);
+
     private static final int PRICE_SCALE = 8;
     private static final int MAX_RESPONSE_LEVELS = 5;
 
@@ -51,7 +54,8 @@ public class SupportResistanceService {
         MarketTrendService.TrendResult trend = context.trend();
 
         String normalizedSymbol = normalizeSymbol(trend.symbol());
-        String normalizedTimeframe = normalizeTimeframe(trend.timeframe());
+        String normalizedTimeframe =
+                normalizeTimeframe(trend.timeframe());
 
         List<MarketTrendService.SwingPoint> swingPoints =
                 context.allSwingPoints() == null
@@ -72,14 +76,12 @@ public class SupportResistanceService {
         PriceLevel nearestResistance =
                 findNearestResistance(allResistanceLevels, latestPrice);
 
-        // Nearest resistance completely below current price.
         PriceLevel nearestResistanceBelowPrice =
                 findNearestResistanceBelowPrice(
                         allResistanceLevels,
                         latestPrice
                 );
 
-        // Nearest support completely above current price.
         PriceLevel nearestSupportAbovePrice =
                 findNearestSupportAbovePrice(
                         allSupportLevels,
@@ -111,17 +113,18 @@ public class SupportResistanceService {
     /**
      * Detects confirmed support/resistance role reversals.
      *
-     * Bullish reversal:
-     * 1. Price closes above resistance.
+     * Bullish:
+     * 1. Candle closes above resistance.
      * 2. A later candle retests the broken resistance zone.
-     * 3. That candle closes back above the zone.
+     * 3. The retest candle closes above the zone.
      *
-     * Bearish reversal:
-     * 1. Price closes below support.
+     * Bearish:
+     * 1. Candle closes below support.
      * 2. A later candle retests the broken support zone.
-     * 3. That candle closes back below the zone.
+     * 3. The retest candle closes below the zone.
      *
-     * A wick crossing a level without a confirmed close is not enough.
+     * Uses all swing levels, including levels already broken
+     * by the latest market price.
      */
     public RoleReversalResult analyzeRoleReversals(
             MarketTrendService.MarketAnalysisContext context,
@@ -131,7 +134,8 @@ public class SupportResistanceService {
 
         if (supportResistance == null) {
             throw new IllegalArgumentException(
-                    "Support/resistance analysis is required.");
+                    "Support/resistance analysis is required."
+            );
         }
 
         List<MarketPrice> candles = chronologicalCandles(context);
@@ -143,22 +147,46 @@ public class SupportResistanceService {
             );
         }
 
+        List<MarketTrendService.SwingPoint> allSwingPoints =
+                context.allSwingPoints() == null
+                        ? List.of()
+                        : context.allSwingPoints();
+
+        // Include every level derived from all swing points.
+        List<PriceLevel> allResistanceLevels = new ArrayList<>(
+                buildLevels(allSwingPoints, LevelType.RESISTANCE)
+        );
+
+        List<PriceLevel> allSupportLevels = new ArrayList<>(
+                buildLevels(allSwingPoints, LevelType.SUPPORT)
+        );
+
+        // Also include explicitly supplied resistance levels.
+        if (supportResistance.resistanceLevels() != null) {
+            for (PriceLevel level : supportResistance.resistanceLevels()) {
+                if (level != null && !allResistanceLevels.contains(level)) {
+                    allResistanceLevels.add(level);
+                }
+            }
+        }
+
+        // Also include explicitly supplied support levels.
+        if (supportResistance.supportLevels() != null) {
+            for (PriceLevel level : supportResistance.supportLevels()) {
+                if (level != null && !allSupportLevels.contains(level)) {
+                    allSupportLevels.add(level);
+                }
+            }
+        }
+
         List<RoleReversal> reversals = new ArrayList<>();
 
-        for (PriceLevel resistance : supportResistance.resistanceLevels()) {
-            if (resistance == null) {
-                continue;
-            }
-
+        for (PriceLevel resistance : allResistanceLevels) {
             detectBullishRoleReversal(candles, resistance)
                     .ifPresent(reversals::add);
         }
 
-        for (PriceLevel support : supportResistance.supportLevels()) {
-            if (support == null) {
-                continue;
-            }
-
+        for (PriceLevel support : allSupportLevels) {
             detectBearishRoleReversal(candles, support)
                     .ifPresent(reversals::add);
         }
@@ -176,14 +204,14 @@ public class SupportResistanceService {
         );
     }
 
-    private java.util.Optional<RoleReversal> detectBullishRoleReversal(
+    private Optional<RoleReversal> detectBullishRoleReversal(
             List<MarketPrice> candles,
             PriceLevel resistance) {
 
         BigDecimal boundary = resistance.upperPrice();
 
         if (!isPositive(boundary)) {
-            return java.util.Optional.empty();
+            return Optional.empty();
         }
 
         for (int breakoutIndex = candles.size() - 2;
@@ -214,10 +242,10 @@ public class SupportResistanceService {
                             candles.get(candles.size() - 1).getClose();
 
                     if (latestClose.compareTo(boundary) <= 0) {
-                        return java.util.Optional.empty();
+                        return Optional.empty();
                     }
 
-                    return java.util.Optional.of(
+                    return Optional.of(
                             new RoleReversal(
                                     RoleReversalDirection.RESISTANCE_TO_SUPPORT,
                                     resistance,
@@ -232,17 +260,17 @@ public class SupportResistanceService {
             }
         }
 
-        return java.util.Optional.empty();
+        return Optional.empty();
     }
 
-    private java.util.Optional<RoleReversal> detectBearishRoleReversal(
+    private Optional<RoleReversal> detectBearishRoleReversal(
             List<MarketPrice> candles,
             PriceLevel support) {
 
         BigDecimal boundary = support.lowerPrice();
 
         if (!isPositive(boundary)) {
-            return java.util.Optional.empty();
+            return Optional.empty();
         }
 
         for (int breakoutIndex = candles.size() - 2;
@@ -273,10 +301,10 @@ public class SupportResistanceService {
                             candles.get(candles.size() - 1).getClose();
 
                     if (latestClose.compareTo(boundary) >= 0) {
-                        return java.util.Optional.empty();
+                        return Optional.empty();
                     }
 
-                    return java.util.Optional.of(
+                    return Optional.of(
                             new RoleReversal(
                                     RoleReversalDirection.SUPPORT_TO_RESISTANCE,
                                     support,
@@ -291,7 +319,7 @@ public class SupportResistanceService {
             }
         }
 
-        return java.util.Optional.empty();
+        return Optional.empty();
     }
 
     private List<MarketPrice> chronologicalCandles(
@@ -303,7 +331,9 @@ public class SupportResistanceService {
 
         return context.candlesNewestFirst().stream()
                 .filter(this::hasValidOhlc)
-                .sorted(Comparator.comparing(MarketPrice::getCandleTime))
+                .sorted(Comparator.comparing(
+                        MarketPrice::getCandleTime
+                ))
                 .toList();
     }
 
@@ -342,7 +372,8 @@ public class SupportResistanceService {
 
         if (context == null || context.trend() == null) {
             throw new IllegalArgumentException(
-                    "Market analysis context is required.");
+                    "Market analysis context is required."
+            );
         }
     }
 
@@ -379,6 +410,7 @@ public class SupportResistanceService {
         List<BigDecimal> cluster = new ArrayList<>();
 
         cluster.add(prices.get(0));
+
         BigDecimal clusterAnchor = prices.get(0);
 
         for (int i = 1; i < prices.size(); i++) {
@@ -439,7 +471,8 @@ public class SupportResistanceService {
             return false;
         }
 
-        BigDecimal difference = current.subtract(anchor).abs();
+        BigDecimal difference =
+                current.subtract(anchor).abs();
 
         BigDecimal tolerance = anchor.abs()
                 .multiply(BigDecimal.valueOf(LEVEL_TOLERANCE_BPS))
@@ -456,7 +489,8 @@ public class SupportResistanceService {
             List<PriceLevel> levels,
             BigDecimal latestPrice) {
 
-        if (levels == null || levels.isEmpty() || latestPrice == null) {
+        if (levels == null || levels.isEmpty()
+                || latestPrice == null) {
             return List.of();
         }
 
@@ -473,7 +507,8 @@ public class SupportResistanceService {
             List<PriceLevel> levels,
             BigDecimal latestPrice) {
 
-        if (levels == null || levels.isEmpty() || latestPrice == null) {
+        if (levels == null || levels.isEmpty()
+                || latestPrice == null) {
             return List.of();
         }
 
@@ -490,7 +525,8 @@ public class SupportResistanceService {
             List<PriceLevel> levels,
             BigDecimal latestPrice) {
 
-        if (levels == null || levels.isEmpty() || latestPrice == null) {
+        if (levels == null || levels.isEmpty()
+                || latestPrice == null) {
             return null;
         }
 
@@ -506,7 +542,8 @@ public class SupportResistanceService {
             List<PriceLevel> levels,
             BigDecimal latestPrice) {
 
-        if (levels == null || levels.isEmpty() || latestPrice == null) {
+        if (levels == null || levels.isEmpty()
+                || latestPrice == null) {
             return null;
         }
 
@@ -522,7 +559,8 @@ public class SupportResistanceService {
             List<PriceLevel> levels,
             BigDecimal latestPrice) {
 
-        if (levels == null || levels.isEmpty() || latestPrice == null) {
+        if (levels == null || levels.isEmpty()
+                || latestPrice == null) {
             return null;
         }
 
@@ -538,7 +576,8 @@ public class SupportResistanceService {
             List<PriceLevel> levels,
             BigDecimal latestPrice) {
 
-        if (levels == null || levels.isEmpty() || latestPrice == null) {
+        if (levels == null || levels.isEmpty()
+                || latestPrice == null) {
             return null;
         }
 
@@ -580,7 +619,8 @@ public class SupportResistanceService {
 
         if (symbol == null || symbol.isBlank()) {
             throw new IllegalArgumentException(
-                    "Instrument symbol is required.");
+                    "Instrument symbol is required."
+            );
         }
 
         return symbol.trim().toUpperCase(Locale.ROOT);
@@ -590,14 +630,17 @@ public class SupportResistanceService {
 
         if (timeframe == null || timeframe.isBlank()) {
             throw new IllegalArgumentException(
-                    "Timeframe is required.");
+                    "Timeframe is required."
+            );
         }
 
-        String normalized = timeframe.trim().toUpperCase(Locale.ROOT);
+        String normalized =
+                timeframe.trim().toUpperCase(Locale.ROOT);
 
         if (!SUPPORTED_TIMEFRAMES.contains(normalized)) {
             throw new IllegalArgumentException(
-                    "Unsupported timeframe. Use 15M, 1H, 4H, or 1D.");
+                    "Unsupported timeframe. Use 15M, 1H, 4H, or 1D."
+            );
         }
 
         return normalized;

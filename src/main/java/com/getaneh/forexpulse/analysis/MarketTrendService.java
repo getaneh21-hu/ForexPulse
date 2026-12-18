@@ -825,5 +825,12 @@ public class MarketTrendService {
             OffsetDateTime latestCandleTime,
             int candlesAnalyzed,
             OffsetDateTime analyzedAt
-    ) {}
+    ) {
+
+        public TrendResult(String string, String string2, String string3, String string4, String string5,
+                BigDecimal bigDecimal, BigDecimal bigDecimal2, List<SwingPoint> of, BigDecimal bigDecimal3,
+                OffsetDateTime plusMinutes, int size) {
+            this(string, string2, string3, string4, string5, null, null, of, bigDecimal3,
+                    plusMinutes, size, OffsetDateTime.now());
+        }}
 }
