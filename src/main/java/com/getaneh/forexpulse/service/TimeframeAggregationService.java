@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
@@ -21,6 +22,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -37,11 +39,23 @@ public class TimeframeAggregationService {
     private static final String DERIVED_SOURCE_KEY = "forexpulse_derived";
     private static final String SOURCE_TIMEFRAME = "1H";
 
-    private static final ZoneId DAILY_SESSION_ZONE =
+    private static final ZoneId MARKET_ZONE =
             ZoneId.of("America/New_York");
 
     private static final LocalTime DAILY_SESSION_START =
             LocalTime.of(17, 0);
+
+    private static final LocalTime SUNDAY_MARKET_OPEN =
+            LocalTime.of(18, 0);
+
+    private static final LocalTime FRIDAY_MARKET_CLOSE =
+            LocalTime.of(17, 0);
+
+    private static final LocalTime DAILY_BREAK_START =
+            LocalTime.of(17, 0);
+
+    private static final LocalTime DAILY_BREAK_END =
+            LocalTime.of(18, 0);
 
     private final InstrumentRepository instrumentRepository;
     private final DataSourceRepository dataSourceRepository;
@@ -57,8 +71,30 @@ public class TimeframeAggregationService {
         this.marketPriceRepository = marketPriceRepository;
     }
 
+    /**
+     * Existing method retained for controller compatibility.
+     */
     @Transactional
     public int aggregate(
+            String symbol,
+            String targetTimeframe,
+            OffsetDateTime from,
+            OffsetDateTime to) {
+
+        return aggregateWithResult(
+                symbol,
+                targetTimeframe,
+                from,
+                to
+        ).changedCount();
+    }
+
+    /**
+     * Performs aggregation and returns detailed information
+     * for the automatic market-data scheduler.
+     */
+    @Transactional
+    public AggregationResult aggregateWithResult(
             String symbol,
             String targetTimeframe,
             OffsetDateTime from,
@@ -130,7 +166,7 @@ public class TimeframeAggregationService {
         Map<OffsetDateTime, MarketPrice> hourlyByTime =
                 new HashMap<>();
 
-        // Original SiftingIO candles always have priority.
+        // Original provider candles always have priority.
         for (MarketPrice candle : providerCandles) {
 
             validateHourlyCandle(candle);
@@ -142,7 +178,7 @@ public class TimeframeAggregationService {
             hourlyByTime.put(timestamp, candle);
         }
 
-        // Use derived hourly candles only when provider data is absent.
+        // Derived hourly candles are fallbacks only.
         for (MarketPrice candle : derivedCandles) {
 
             validateHourlyCandle(candle);
@@ -183,38 +219,49 @@ public class TimeframeAggregationService {
         OffsetDateTime now =
                 OffsetDateTime.now(ZoneOffset.UTC);
 
+        OffsetDateTime latestCompletedBucketTime = null;
+        OffsetDateTime latestChangedBucketTime = null;
+
         for (OffsetDateTime bucketStart : bucketStarts) {
 
-            OffsetDateTime bucketEnd;
+            OffsetDateTime bucketEnd =
+                    "4H".equals(timeframe)
+                            ? bucketStart.plusHours(4)
+                            : getDailySessionEnd(bucketStart);
 
-            if ("4H".equals(timeframe)) {
-                bucketEnd = bucketStart.plusHours(4);
-            } else {
-                bucketEnd = getDailySessionEnd(bucketStart);
-            }
-
-            // Never aggregate an unfinished candle.
+            // Ignore unfinished buckets.
             if (bucketEnd.isAfter(now)) {
                 skippedCount++;
                 continue;
             }
 
-            MarketPrice first = hourlyByTime.get(bucketStart);
+            /*
+             * Track the latest elapsed bucket before checking
+             * completeness. A newer incomplete bucket must not
+             * make an older correction look like the latest change.
+             */
+            if (latestCompletedBucketTime == null
+                    || bucketStart.isAfter(latestCompletedBucketTime)) {
 
-            if (first == null) {
+                latestCompletedBucketTime = bucketStart;
+            }
+
+            List<OffsetDateTime> expectedMarketHours =
+                    getExpectedMarketHours(bucketStart, bucketEnd);
+
+            if (expectedMarketHours.isEmpty()) {
                 skippedCount++;
                 continue;
             }
 
-            BigDecimal high = first.getHigh();
-            BigDecimal low = first.getLow();
+            MarketPrice first = null;
+            BigDecimal high = null;
+            BigDecimal low = null;
             BigDecimal close = null;
 
             boolean complete = true;
 
-            OffsetDateTime expectedTime = bucketStart;
-
-            while (expectedTime.isBefore(bucketEnd)) {
+            for (OffsetDateTime expectedTime : expectedMarketHours) {
 
                 MarketPrice hourly = hourlyByTime.get(expectedTime);
 
@@ -225,25 +272,31 @@ public class TimeframeAggregationService {
 
                 validateHourlyCandle(hourly);
 
-                if (hourly.getHigh().compareTo(high) > 0) {
-                    high = hourly.getHigh();
-                }
+                if (first == null) {
 
-                if (hourly.getLow().compareTo(low) < 0) {
+                    first = hourly;
+                    high = hourly.getHigh();
                     low = hourly.getLow();
+
+                } else {
+
+                    if (hourly.getHigh().compareTo(high) > 0) {
+                        high = hourly.getHigh();
+                    }
+
+                    if (hourly.getLow().compareTo(low) < 0) {
+                        low = hourly.getLow();
+                    }
                 }
 
                 close = hourly.getClose();
-
-                expectedTime = expectedTime.plusHours(1);
             }
 
-            if (!complete || close == null) {
+            if (!complete || first == null || close == null) {
                 skippedCount++;
                 continue;
             }
 
-            // Find an existing derived candle at this exact timestamp.
             List<MarketPrice> existingCandles =
                     marketPriceRepository
                             .findByInstrumentAndDataSourceAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
@@ -278,6 +331,11 @@ public class TimeframeAggregationService {
 
                 insertedCount++;
 
+                latestChangedBucketTime = getLaterBucket(
+                        latestChangedBucketTime,
+                        bucketStart
+                );
+
             } else {
 
                 result = existingCandles.get(0);
@@ -295,7 +353,6 @@ public class TimeframeAggregationService {
                     continue;
                 }
 
-                // Correct an existing derived candle.
                 result.setOpen(first.getOpen());
                 result.setHigh(high);
                 result.setLow(low);
@@ -307,28 +364,108 @@ public class TimeframeAggregationService {
                 marketPriceRepository.save(result);
 
                 updatedCount++;
+
+                latestChangedBucketTime = getLaterBucket(
+                        latestChangedBucketTime,
+                        bucketStart
+                );
             }
         }
 
-        int changedCount = insertedCount + updatedCount;
-
-        log.info(
-                "Timeframe aggregation completed: symbol={}, timeframe={}, providerSource={}, derivedSource={}, providerHourlyCandles={}, derivedHourlyCandles={}, inserted={}, updated={}, unchanged={}, skipped={}, changedTotal={}",
+        AggregationResult result = new AggregationResult(
                 symbol,
                 timeframe,
-                PROVIDER_KEY,
-                DERIVED_SOURCE_KEY,
+                insertedCount,
+                updatedCount,
+                unchangedCount,
+                skippedCount,
+                latestCompletedBucketTime,
+                latestChangedBucketTime
+        );
+
+        log.info(
+                "Timeframe aggregation completed: symbol={}, timeframe={}, providerHourlyCandles={}, derivedHourlyCandles={}, inserted={}, updated={}, unchanged={}, skipped={}, latestCompletedBucket={}, latestChangedBucket={}, changedTotal={}",
+                symbol,
+                timeframe,
                 providerCandles.size(),
                 derivedCandles.size(),
                 insertedCount,
                 updatedCount,
                 unchangedCount,
                 skippedCount,
-                changedCount
+                latestCompletedBucketTime,
+                latestChangedBucketTime,
+                result.changedCount()
         );
 
-        // The scheduler uses this to decide whether to generate forecasts.
-        return changedCount;
+        return result;
+    }
+
+    private OffsetDateTime getLaterBucket(
+            OffsetDateTime current,
+            OffsetDateTime candidate) {
+
+        if (current == null || candidate.isAfter(current)) {
+            return candidate;
+        }
+
+        return current;
+    }
+
+    /**
+     * Returns hourly candle opening times expected inside this bucket.
+     */
+    private List<OffsetDateTime> getExpectedMarketHours(
+            OffsetDateTime bucketStart,
+            OffsetDateTime bucketEnd) {
+
+        List<OffsetDateTime> expected = new ArrayList<>();
+
+        OffsetDateTime current =
+                bucketStart.withOffsetSameInstant(ZoneOffset.UTC);
+
+        while (current.isBefore(bucketEnd)) {
+
+            if (isMarketOpenForHourlyCandle(current)) {
+                expected.add(current);
+            }
+
+            current = current.plusHours(1);
+        }
+
+        return expected;
+    }
+
+    /**
+     * Forex trading schedule:
+     * Sunday opens at 18:00 New York time.
+     * Monday-Thursday close daily from 17:00 to 18:00.
+     * Friday closes at 17:00.
+     * Saturday is closed.
+     */
+    private boolean isMarketOpenForHourlyCandle(
+            OffsetDateTime candleTime) {
+
+        ZonedDateTime marketTime =
+                candleTime.atZoneSameInstant(MARKET_ZONE);
+
+        DayOfWeek day = marketTime.getDayOfWeek();
+        LocalTime time = marketTime.toLocalTime();
+
+        if (day == DayOfWeek.SATURDAY) {
+            return false;
+        }
+
+        if (day == DayOfWeek.SUNDAY) {
+            return !time.isBefore(SUNDAY_MARKET_OPEN);
+        }
+
+        if (day == DayOfWeek.FRIDAY) {
+            return time.isBefore(FRIDAY_MARKET_CLOSE);
+        }
+
+        return time.isBefore(DAILY_BREAK_START)
+                || !time.isBefore(DAILY_BREAK_END);
     }
 
     private boolean hasOhlcChanges(
@@ -353,11 +490,14 @@ public class TimeframeAggregationService {
                 && first.compareTo(second) == 0;
     }
 
+    /**
+     * A daily Forex session starts at 17:00 New York time.
+     */
     private OffsetDateTime getDailySessionStart(
             OffsetDateTime candleTime) {
 
         ZonedDateTime newYorkTime =
-                candleTime.atZoneSameInstant(DAILY_SESSION_ZONE);
+                candleTime.atZoneSameInstant(MARKET_ZONE);
 
         LocalDate sessionDate =
                 newYorkTime.toLocalTime().isBefore(DAILY_SESSION_START)
@@ -366,16 +506,19 @@ public class TimeframeAggregationService {
 
         return sessionDate
                 .atTime(DAILY_SESSION_START)
-                .atZone(DAILY_SESSION_ZONE)
+                .atZone(MARKET_ZONE)
                 .toInstant()
                 .atOffset(ZoneOffset.UTC);
     }
 
+    /**
+     * Uses New York calendar days to handle daylight-saving changes.
+     */
     private OffsetDateTime getDailySessionEnd(
             OffsetDateTime sessionStartUtc) {
 
         return sessionStartUtc
-                .atZoneSameInstant(DAILY_SESSION_ZONE)
+                .atZoneSameInstant(MARKET_ZONE)
                 .plusDays(1)
                 .toInstant()
                 .atOffset(ZoneOffset.UTC);
@@ -408,6 +551,39 @@ public class TimeframeAggregationService {
             throw new IllegalStateException(
                     "Hourly candle contains invalid OHLC values at "
                             + candle.getCandleTime());
+        }
+    }
+
+    /**
+     * Detailed aggregation result.
+     * Kept inside this service: no additional Java file is required.
+     */
+    public record AggregationResult(
+            String symbol,
+            String timeframe,
+            int inserted,
+            int updated,
+            int unchanged,
+            int skipped,
+            OffsetDateTime latestCompletedBucketTime,
+            OffsetDateTime latestChangedBucketTime
+    ) {
+
+        public int changedCount() {
+            return inserted + updated;
+        }
+
+        public boolean hasChanges() {
+            return changedCount() > 0;
+        }
+
+        public boolean latestCompletedBucketChanged() {
+
+            return latestCompletedBucketTime != null
+                    && latestChangedBucketTime != null
+                    && latestCompletedBucketTime.isEqual(
+                            latestChangedBucketTime
+                    );
         }
     }
 }

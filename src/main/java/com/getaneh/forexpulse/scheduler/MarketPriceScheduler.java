@@ -7,6 +7,7 @@ import com.getaneh.forexpulse.repository.InstrumentRepository;
 import com.getaneh.forexpulse.service.MarketDataIngestionResult;
 import com.getaneh.forexpulse.service.MarketPriceIngestionService;
 import com.getaneh.forexpulse.service.TimeframeAggregationService;
+import com.getaneh.forexpulse.service.TimeframeAggregationService.AggregationResult;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Component;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 
 @Component
@@ -25,6 +27,9 @@ public class MarketPriceScheduler {
             LoggerFactory.getLogger(MarketPriceScheduler.class);
 
     private static final String TARGET_SYMBOL = "XAU/USD";
+
+    private static final ZoneId MARKET_ZONE =
+            ZoneId.of("America/New_York");
 
     private final InstrumentRepository instrumentRepository;
     private final MarketPriceIngestionService ingestionService;
@@ -116,8 +121,8 @@ public class MarketPriceScheduler {
 
     /**
      * Import 1H candles, then build completed 4H and 1D candles.
-     * Each forecast is generated only when its own timeframe
-     * receives a new completed candle.
+     * Each forecast is generated only when its latest completed
+     * timeframe bucket has genuinely changed.
      */
     @Scheduled(
             fixedDelayString = "${app.market-data.hourly-interval-ms:3600000}",
@@ -177,7 +182,10 @@ public class MarketPriceScheduler {
                             "1H"
                     );
 
-                    log.info("1H forecast processing triggered for {}.", symbol);
+                    log.info(
+                            "1H forecast processing triggered for {}.",
+                            symbol
+                    );
 
                 } else {
 
@@ -188,8 +196,8 @@ public class MarketPriceScheduler {
                 }
 
                 // 4H: aggregate completed hourly candles.
-                int importedFourHour =
-                        aggregationService.aggregate(
+                AggregationResult fourHourResult =
+                        aggregationService.aggregateWithResult(
                                 symbol,
                                 "4H",
                                 from,
@@ -197,31 +205,41 @@ public class MarketPriceScheduler {
                         );
 
                 log.info(
-                        "4H aggregation completed for {}. New candles: {}",
+                        "4H aggregation: symbol={}, inserted={}, updated={}, unchanged={}, skipped={}, latestCompleted={}, latestChanged={}",
                         symbol,
-                        importedFourHour
+                        fourHourResult.inserted(),
+                        fourHourResult.updated(),
+                        fourHourResult.unchanged(),
+                        fourHourResult.skipped(),
+                        fourHourResult.latestCompletedBucketTime(),
+                        fourHourResult.latestChangedBucketTime()
                 );
 
-                if (importedFourHour > 0) {
+                if (shouldGenerateAggregationForecast(
+                        fourHourResult,
+                        Duration.ofHours(8))) {
 
                     forecastingService.generateForecast(
                             symbol,
                             "4H"
                     );
 
-                    log.info("4H forecast processing triggered for {}.", symbol);
+                    log.info(
+                            "4H forecast processing triggered for {}.",
+                            symbol
+                    );
 
                 } else {
 
                     log.info(
-                            "No new completed 4H candle for {}. Skipping 4H forecast.",
+                            "No fresh change to the latest completed 4H candle for {}. Skipping forecast.",
                             symbol
                     );
                 }
 
                 // 1D: aggregate completed hourly candles.
-                int importedDaily =
-                        aggregationService.aggregate(
+                AggregationResult dailyResult =
+                        aggregationService.aggregateWithResult(
                                 symbol,
                                 "1D",
                                 from,
@@ -229,24 +247,34 @@ public class MarketPriceScheduler {
                         );
 
                 log.info(
-                        "1D aggregation completed for {}. New candles: {}",
+                        "1D aggregation: symbol={}, inserted={}, updated={}, unchanged={}, skipped={}, latestCompleted={}, latestChanged={}",
                         symbol,
-                        importedDaily
+                        dailyResult.inserted(),
+                        dailyResult.updated(),
+                        dailyResult.unchanged(),
+                        dailyResult.skipped(),
+                        dailyResult.latestCompletedBucketTime(),
+                        dailyResult.latestChangedBucketTime()
                 );
 
-                if (importedDaily > 0) {
+                if (shouldGenerateAggregationForecast(
+                        dailyResult,
+                        Duration.ofHours(30))) {
 
                     forecastingService.generateForecast(
                             symbol,
                             "1D"
                     );
 
-                    log.info("1D forecast processing triggered for {}.", symbol);
+                    log.info(
+                            "1D forecast processing triggered for {}.",
+                            symbol
+                    );
 
                 } else {
 
                     log.info(
-                            "No new completed 1D candle for {}. Skipping 1D forecast.",
+                            "No fresh change to the latest completed 1D candle for {}. Skipping forecast.",
                             symbol
                     );
                 }
@@ -262,6 +290,63 @@ public class MarketPriceScheduler {
         }
 
         log.info("Automatic hourly update cycle completed.");
+    }
+
+    /**
+     * A 4H or 1D forecast is allowed only when:
+     * 1. An actual aggregation change occurred.
+     * 2. The latest completed bucket is the bucket that changed.
+     * 3. The bucket completion time is recent.
+     */
+    private boolean shouldGenerateAggregationForecast(
+            AggregationResult result,
+            Duration maximumAge) {
+
+        if (result == null || !result.hasChanges()) {
+            return false;
+        }
+
+        if (!result.latestCompletedBucketChanged()) {
+            return false;
+        }
+
+        OffsetDateTime bucketStart =
+                result.latestCompletedBucketTime();
+
+        if (bucketStart == null) {
+            return false;
+        }
+
+        OffsetDateTime completionTime;
+
+        if ("4H".equalsIgnoreCase(result.timeframe())) {
+
+            completionTime = bucketStart.plusHours(4);
+
+        } else if ("1D".equalsIgnoreCase(result.timeframe())) {
+
+            completionTime = bucketStart
+                    .atZoneSameInstant(MARKET_ZONE)
+                    .plusDays(1)
+                    .toInstant()
+                    .atOffset(ZoneOffset.UTC);
+
+        } else {
+
+            return false;
+        }
+
+        OffsetDateTime now =
+                OffsetDateTime.now(ZoneOffset.UTC);
+
+        if (completionTime.isAfter(now)) {
+            return false;
+        }
+
+        Duration age = Duration.between(completionTime, now);
+
+        return !age.isNegative()
+                && age.compareTo(maximumAge) <= 0;
     }
 
     /**
