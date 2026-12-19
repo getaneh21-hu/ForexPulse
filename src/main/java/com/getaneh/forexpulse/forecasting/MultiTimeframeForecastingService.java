@@ -33,7 +33,8 @@ public class MultiTimeframeForecastingService {
 
         if (symbol == null || symbol.isBlank()) {
             throw new IllegalArgumentException(
-                    "Instrument symbol is required.");
+                    "Instrument symbol is required."
+            );
         }
 
         String normalizedSymbol =
@@ -42,7 +43,8 @@ public class MultiTimeframeForecastingService {
         Instrument instrument = instrumentRepository
                 .findBySymbolIgnoreCase(normalizedSymbol)
                 .orElseThrow(() -> new ResourceNotFoundException(
-                        "Instrument not found: " + normalizedSymbol));
+                        "Instrument not found: " + normalizedSymbol
+                ));
 
         // Use the central engine as the single analysis source.
         MultiTimeframeForecast analysis =
@@ -67,6 +69,14 @@ public class MultiTimeframeForecastingService {
         );
     }
 
+    /**
+     * Maps the central engine's paired strategy result.
+     *
+     * The engine is responsible for deciding BUY, SELL or WAIT.
+     * This service must never override that decision.
+     *
+     * Heuristic confidence is exposed separately from probability.
+     */
     private StrategyResult mapStrategy(ForecastPair pair) {
 
         if (pair == null
@@ -74,13 +84,17 @@ public class MultiTimeframeForecastingService {
                 || pair.secondTimeframe() == null) {
 
             throw new IllegalStateException(
-                    "Multi-timeframe analysis returned incomplete results.");
+                    "Multi-timeframe analysis returned incomplete results."
+            );
         }
 
         BigDecimal probability = pair.probability();
 
-        // No trading signal without validated probability.
-        String signal = "WAIT";
+        BigDecimal confidenceScore =
+                pair.confidencePercentage();
+
+        // Preserve the decision made by the central engine.
+        String signal = normalizeSignal(pair.signal());
 
         return new StrategyResult(
                 pair.strategy(),
@@ -94,28 +108,59 @@ public class MultiTimeframeForecastingService {
                 ),
                 pair.directionAgreement(),
                 normalizeDirection(pair.predictedDirection()),
+                confidenceScore,
                 probability,
                 signal
         );
     }
 
+    /**
+     * Provides an overall explanation of both paired strategies.
+     */
     private String determineReason(
             StrategyResult shortTerm,
             StrategyResult longTerm) {
 
-        if (shortTerm.agreement() && longTerm.agreement()) {
-            return "BOTH_STRATEGIES_AGREE_BUT_PROBABILITY_IS_NOT_VALIDATED";
+        boolean shortConfirmed =
+                isConfirmedSignal(shortTerm.signal());
+
+        boolean longConfirmed =
+                isConfirmedSignal(longTerm.signal());
+
+        if (shortConfirmed && longConfirmed) {
+            return "BOTH_STRATEGIES_CONFIRMED";
         }
 
-        if (shortTerm.agreement()) {
-            return "SHORT_TERM_AGREEMENT_LONG_TERM_CONFLICT";
+        if (shortConfirmed) {
+            return "SHORT_TERM_CONFIRMED_LONG_TERM_WAIT";
         }
 
-        if (longTerm.agreement()) {
-            return "LONG_TERM_AGREEMENT_SHORT_TERM_CONFLICT";
+        if (longConfirmed) {
+            return "LONG_TERM_CONFIRMED_SHORT_TERM_WAIT";
+        }
+
+        if (shortTerm.agreement() || longTerm.agreement()) {
+            return "TIMEFRAME_DIRECTIONS_AGREE_BUT_CONFIDENCE_BELOW_70";
         }
 
         return "TIMEFRAME_DIRECTIONS_DO_NOT_AGREE_OR_ARE_NEUTRAL";
+    }
+
+    private boolean isConfirmedSignal(String signal) {
+        return "BUY".equals(signal) || "SELL".equals(signal);
+    }
+
+    private String normalizeSignal(String signal) {
+
+        if (signal == null) {
+            return "WAIT";
+        }
+
+        return switch (signal.trim().toUpperCase(Locale.ROOT)) {
+            case "BUY" -> "BUY";
+            case "SELL" -> "SELL";
+            default -> "WAIT";
+        };
     }
 
     private String normalizeDirection(String direction) {
@@ -139,6 +184,7 @@ public class MultiTimeframeForecastingService {
             String secondDirection,
             boolean agreement,
             String direction,
+            BigDecimal confidenceScore,
             BigDecimal probability,
             String signal
     ) {}

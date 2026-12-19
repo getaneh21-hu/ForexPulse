@@ -4,6 +4,7 @@ package com.getaneh.forexpulse.scheduler;
 import com.getaneh.forexpulse.entity.Instrument;
 import com.getaneh.forexpulse.forecasting.ForecastingService;
 import com.getaneh.forexpulse.repository.InstrumentRepository;
+import com.getaneh.forexpulse.service.MarketDataIngestionResult;
 import com.getaneh.forexpulse.service.MarketPriceIngestionService;
 import com.getaneh.forexpulse.service.TimeframeAggregationService;
 
@@ -12,6 +13,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -41,7 +43,10 @@ public class MarketPriceScheduler {
         this.forecastingService = forecastingService;
     }
 
-    // Update 15M candles and generate a 15M forecast every 15 minutes.
+    /**
+     * Import 15M candles and generate a forecast only when
+     * the latest completed candle has actually changed.
+     */
     @Scheduled(
             fixedDelayString = "${app.market-data.interval-ms:900000}"
     )
@@ -50,7 +55,7 @@ public class MarketPriceScheduler {
         LocalDate endDate = LocalDate.now(ZoneOffset.UTC);
         LocalDate startDate = endDate.minusDays(2);
 
-        log.info("Starting automatic 15M market-price and forecast updates.");
+        log.info("Starting automatic XAU/USD 15M data update.");
 
         for (Instrument instrument :
                 instrumentRepository.findByActiveTrue()) {
@@ -62,44 +67,58 @@ public class MarketPriceScheduler {
             }
 
             try {
-                int imported = ingestionService.importHistoricalCandles(
-                        symbol,
-                        startDate.toString(),
-                        endDate.toString(),
-                        "15M"
-                );
+                MarketDataIngestionResult result =
+                        ingestionService.importHistoricalCandlesWithResult(
+                                symbol,
+                                startDate.toString(),
+                                endDate.toString(),
+                                "15M"
+                        );
 
                 log.info(
-                        "15M update completed for {}. New candles: {}",
+                        "15M ingestion: symbol={}, returned={}, inserted={}, updated={}, unchanged={}",
                         symbol,
-                        imported
+                        result.providerReturned(),
+                        result.inserted(),
+                        result.updated(),
+                        result.unchanged()
                 );
 
-                forecastingService.generateForecast(
-                        symbol,
-                        "15M"
-                );
+                if (!hasFreshCompletedChange(
+                        result,
+                        Duration.ofMinutes(15))) {
+
+                    log.info(
+                            "Waiting for fresh completed 15M XAU/USD candle. No forecast generated."
+                    );
+                    continue;
+                }
+
+                forecastingService.generateForecast(symbol, "15M");
 
                 log.info(
-                        "Automatic 15M forecast generated or already exists for {}.",
+                        "15M forecast processing triggered for {}.",
                         symbol
                 );
 
             } catch (Exception exception) {
 
                 log.error(
-                        "15M market-data update or forecast generation failed for {}",
+                        "15M market-data update failed for {}. Waiting for the next scheduled attempt.",
                         symbol,
                         exception
                 );
             }
         }
 
-        log.info("Automatic 15M market-price and forecast update completed.");
+        log.info("Automatic 15M update cycle completed.");
     }
 
-    // Update 1H candles, aggregate 4H and 1D,
-    // then generate forecasts every hour.
+    /**
+     * Import 1H candles, then build completed 4H and 1D candles.
+     * Each forecast is generated only when its own timeframe
+     * receives a new completed candle.
+     */
     @Scheduled(
             fixedDelayString = "${app.market-data.hourly-interval-ms:3600000}",
             initialDelayString = "${app.market-data.hourly-initial-delay-ms:60000}"
@@ -119,7 +138,7 @@ public class MarketPriceScheduler {
                         .atOffset(ZoneOffset.UTC)
                         .minusNanos(1);
 
-        log.info("Starting automatic 1H, 4H, 1D market-data and forecast updates.");
+        log.info("Starting automatic XAU/USD hourly data update.");
 
         for (Instrument instrument :
                 instrumentRepository.findByActiveTrue()) {
@@ -131,8 +150,9 @@ public class MarketPriceScheduler {
             }
 
             try {
-                int importedHourly =
-                        ingestionService.importHistoricalCandles(
+                // 1H: import real provider data.
+                MarketDataIngestionResult hourlyResult =
+                        ingestionService.importHistoricalCandlesWithResult(
                                 symbol,
                                 startDate.toString(),
                                 endDate.toString(),
@@ -140,22 +160,34 @@ public class MarketPriceScheduler {
                         );
 
                 log.info(
-                        "1H update completed for {}. New candles: {}",
+                        "1H ingestion: symbol={}, returned={}, inserted={}, updated={}, unchanged={}",
                         symbol,
-                        importedHourly
+                        hourlyResult.providerReturned(),
+                        hourlyResult.inserted(),
+                        hourlyResult.updated(),
+                        hourlyResult.unchanged()
                 );
 
-                // Generate 1H only after successful hourly ingestion.
-                forecastingService.generateForecast(
-                        symbol,
-                        "1H"
-                );
+                if (hasFreshCompletedChange(
+                        hourlyResult,
+                        Duration.ofHours(1))) {
 
-                log.info(
-                        "Automatic 1H forecast generated or already exists for {}.",
-                        symbol
-                );
+                    forecastingService.generateForecast(
+                            symbol,
+                            "1H"
+                    );
 
+                    log.info("1H forecast processing triggered for {}.", symbol);
+
+                } else {
+
+                    log.info(
+                            "No fresh completed 1H candle for {}. Skipping 1H forecast.",
+                            symbol
+                    );
+                }
+
+                // 4H: aggregate completed hourly candles.
                 int importedFourHour =
                         aggregationService.aggregate(
                                 symbol,
@@ -170,17 +202,24 @@ public class MarketPriceScheduler {
                         importedFourHour
                 );
 
-                // Generate 4H only after successful aggregation.
-                forecastingService.generateForecast(
-                        symbol,
-                        "4H"
-                );
+                if (importedFourHour > 0) {
 
-                log.info(
-                        "Automatic 4H forecast generated or already exists for {}.",
-                        symbol
-                );
+                    forecastingService.generateForecast(
+                            symbol,
+                            "4H"
+                    );
 
+                    log.info("4H forecast processing triggered for {}.", symbol);
+
+                } else {
+
+                    log.info(
+                            "No new completed 4H candle for {}. Skipping 4H forecast.",
+                            symbol
+                    );
+                }
+
+                // 1D: aggregate completed hourly candles.
                 int importedDaily =
                         aggregationService.aggregate(
                                 symbol,
@@ -195,27 +234,69 @@ public class MarketPriceScheduler {
                         importedDaily
                 );
 
-                // Generate 1D only after successful aggregation.
-                forecastingService.generateForecast(
-                        symbol,
-                        "1D"
-                );
+                if (importedDaily > 0) {
 
-                log.info(
-                        "Automatic 1D forecast generated or already exists for {}.",
-                        symbol
-                );
+                    forecastingService.generateForecast(
+                            symbol,
+                            "1D"
+                    );
+
+                    log.info("1D forecast processing triggered for {}.", symbol);
+
+                } else {
+
+                    log.info(
+                            "No new completed 1D candle for {}. Skipping 1D forecast.",
+                            symbol
+                    );
+                }
 
             } catch (Exception exception) {
 
                 log.error(
-                        "Hourly market-data update or forecast generation failed for {}",
+                        "Hourly market-data update failed for {}. Waiting for the next scheduled attempt.",
                         symbol,
                         exception
                 );
             }
         }
 
-        log.info("Automatic hourly market-data and forecast update completed.");
+        log.info("Automatic hourly update cycle completed.");
+    }
+
+    /**
+     * A forecast can be triggered only when:
+     * 1. The ingestion service detected an actual OHLC change.
+     * 2. The changed candle is the latest returned candle.
+     * 3. The candle's timeframe has fully elapsed.
+     */
+    private boolean hasFreshCompletedChange(
+            MarketDataIngestionResult result,
+            Duration timeframeDuration) {
+
+        if (result == null || !result.hasChanges()) {
+            return false;
+        }
+
+        OffsetDateTime latestCandle =
+                result.latestCandleTime();
+
+        OffsetDateTime latestChangedCandle =
+                result.latestChangedCandleTime();
+
+        if (latestCandle == null || latestChangedCandle == null) {
+            return false;
+        }
+
+        if (!latestCandle.isEqual(latestChangedCandle)) {
+            return false;
+        }
+
+        OffsetDateTime candleCompletionTime =
+                latestCandle.plus(timeframeDuration);
+
+        return !candleCompletionTime.isAfter(
+                OffsetDateTime.now(ZoneOffset.UTC)
+        );
     }
 }

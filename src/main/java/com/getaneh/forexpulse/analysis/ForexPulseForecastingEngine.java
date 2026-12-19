@@ -29,6 +29,9 @@ public class ForexPulseForecastingEngine {
     private static final BigDecimal TWO_CATEGORY_CONFIDENCE =
             new BigDecimal("70.00");
 
+    private static final BigDecimal MINIMUM_PAIRED_CONFIDENCE =
+            new BigDecimal("70.00");
+
     private static final BigDecimal MAXIMUM_HEURISTIC_CONFIDENCE =
             new BigDecimal("90.00");
 
@@ -115,7 +118,7 @@ public class ForexPulseForecastingEngine {
     /**
      * Performs one complete analysis per timeframe.
      *
-     * Pullback is retained as informational analysis only.
+     * Pullback is informational only.
      * It does NOT contribute to Strategy 2 direction or confidence.
      *
      * Independent decision evidence:
@@ -285,7 +288,7 @@ public class ForexPulseForecastingEngine {
                         ? bullishEvidence
                         : bearishEvidence;
 
-        // One independent category is not enough.
+        // One independent category is provisional.
         if (directionalEvidence.size()
                 < MINIMUM_CONFIRMED_EVIDENCE) {
 
@@ -506,12 +509,16 @@ public class ForexPulseForecastingEngine {
     }
 
     /**
-     * Combines the two independently evaluated timeframes.
+     * Combines two independently evaluated timeframes.
      *
-     * Combined confidence is the lower of the two timeframe
-     * confidence scores when their directions agree.
+     * Paired decision rules:
+     * - Both directions must agree.
+     * - Combined heuristic confidence must be at least 70%.
+     * - UP produces BUY.
+     * - DOWN produces SELL.
+     * - Otherwise WAIT.
      *
-     * A combined BUY/SELL signal remains disabled.
+     * Probability remains null until statistically validated.
      */
     private ForecastPair combine(
             String strategy,
@@ -519,7 +526,11 @@ public class ForexPulseForecastingEngine {
             TimeframeForecast second) {
 
         boolean agreement =
-                first.predictedDirection().equals(
+                first != null
+                && second != null
+                && first.predictedDirection() != null
+                && second.predictedDirection() != null
+                && first.predictedDirection().equals(
                         second.predictedDirection()
                 )
                 && !"NEUTRAL".equals(first.predictedDirection())
@@ -529,13 +540,46 @@ public class ForexPulseForecastingEngine {
                 ? first.predictedDirection()
                 : "NEUTRAL";
 
+        // Never represent heuristic confidence as win probability.
         BigDecimal probability = null;
         boolean probabilityValidated = false;
+
+        BigDecimal combinedConfidence = agreement
+                ? first.confidencePercentage()
+                        .min(second.confidencePercentage())
+                : BigDecimal.ZERO;
+
         String signal = "WAIT";
 
-        String reason = agreement
-                ? "STRATEGY_2_TIMEFRAME_DIRECTIONS_AGREE_BUT_ENTRY_VALIDATION_IS_INCOMPLETE"
-                : "STRATEGY_2_TIMEFRAME_DIRECTIONS_DO_NOT_AGREE";
+        if (agreement
+                && combinedConfidence.compareTo(
+                        MINIMUM_PAIRED_CONFIDENCE) >= 0) {
+
+            if ("UP".equals(direction)) {
+                signal = "BUY";
+            } else if ("DOWN".equals(direction)) {
+                signal = "SELL";
+            }
+        }
+
+        String reason;
+
+        if (!agreement) {
+
+            reason =
+                    "STRATEGY_2_TIMEFRAME_DIRECTIONS_DO_NOT_AGREE";
+
+        } else if (combinedConfidence.compareTo(
+                MINIMUM_PAIRED_CONFIDENCE) < 0) {
+
+            reason =
+                    "STRATEGY_2_DIRECTIONS_AGREE_BUT_CONFIDENCE_BELOW_70";
+
+        } else {
+
+            reason =
+                    "STRATEGY_2_CONFIRMED_DIRECTION_AND_CONFIDENCE";
+        }
 
         return new ForecastPair(
                 strategy,
@@ -565,7 +609,10 @@ public class ForexPulseForecastingEngine {
             String status,
             List<String> evidence) {
 
-        if ("MIXED".equals(status) || evidence == null || evidence.isEmpty()) {
+        if ("MIXED".equals(status)
+                || evidence == null
+                || evidence.isEmpty()) {
+
             return NO_EVIDENCE_CONFIDENCE;
         }
 

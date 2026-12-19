@@ -14,6 +14,7 @@ import com.getaneh.forexpulse.repository.MarketPriceRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -47,17 +48,29 @@ public class MarketPriceIngestionService {
         this.marketPriceRepository = marketPriceRepository;
     }
 
-    // Preserve the existing 15M method for existing callers.
     public int importHistoricalCandles(
             String symbol,
             String start,
             String end) {
 
-        return importHistoricalCandles(symbol, start, end, "15M");
+        return importHistoricalCandlesWithResult(
+                symbol, start, end, "15M"
+        ).changedCount();
     }
 
-    // Import new candles and update existing candles automatically.
     public int importHistoricalCandles(
+            String symbol,
+            String start,
+            String end,
+            String requestedTimeframe) {
+
+        return importHistoricalCandlesWithResult(
+                symbol, start, end, requestedTimeframe
+        ).changedCount();
+    }
+
+    @Transactional
+    public MarketDataIngestionResult importHistoricalCandlesWithResult(
             String symbol,
             String start,
             String end,
@@ -116,20 +129,19 @@ public class MarketPriceIngestionService {
                         .atStartOfDay()
                         .atOffset(ZoneOffset.UTC);
 
-       String providerEnd = requestedEndExclusive.minusSeconds(1).toString();
+        String providerEnd =
+                requestedEndExclusive.minusSeconds(1).toString();
 
         log.info(
-                "Requesting historical candles: symbol={}, assetClass={}, timeframe={}, requestedStart={}, requestedEnd={}, providerEnd={}, interval={}",
+                "Requesting market candles: symbol={}, assetClass={}, timeframe={}, start={}, end={}, interval={}",
                 normalizedSymbol,
                 instrument.getAssetClass(),
                 timeframe,
                 start,
                 end,
-                providerEnd,
                 apiInterval
         );
 
-        // Route requests using the instrument's asset class.
         SiftingIoBarsResponse response =
                 marketDataClient.getHistoricalBars(
                         pair,
@@ -147,11 +159,12 @@ public class MarketPriceIngestionService {
         int returnedCount = response.data().size();
         int insertedCount = 0;
         int updatedCount = 0;
+        int unchangedCount = 0;
         int outOfRangeCount = 0;
         int futureCandleCount = 0;
 
-        OffsetDateTime firstCandleTime = null;
-        OffsetDateTime lastCandleTime = null;
+        OffsetDateTime latestCandleTime = null;
+        OffsetDateTime latestChangedCandleTime = null;
 
         for (SiftingIoCandle candle : response.data()) {
 
@@ -171,31 +184,21 @@ public class MarketPriceIngestionService {
                 continue;
             }
 
-            // Capture retrieval time once for consistent validation and storage.
             OffsetDateTime retrievedAt =
                     OffsetDateTime.now(ZoneOffset.UTC);
 
-            // Never insert or update a candle whose opening time is in the future.
-            // Forming candles remain accepted when their opening time has arrived.
             if (candleTime.isAfter(retrievedAt)) {
                 futureCandleCount++;
                 continue;
             }
 
-            if (firstCandleTime == null
-                    || candleTime.isBefore(firstCandleTime)) {
-                firstCandleTime = candleTime;
-            }
-
-            if (lastCandleTime == null
-                    || candleTime.isAfter(lastCandleTime)) {
-                lastCandleTime = candleTime;
-            }
-
-            // Validate before inserting or updating.
             validateCandle(candle);
 
-            // Find an existing candle using its unique database key.
+            if (latestCandleTime == null
+                    || candleTime.isAfter(latestCandleTime)) {
+                latestCandleTime = candleTime;
+            }
+
             MarketPrice marketPrice =
                     marketPriceRepository
                             .findByInstrumentAndDataSourceAndTimeframeAndCandleTime(
@@ -205,55 +208,90 @@ public class MarketPriceIngestionService {
                                     candleTime)
                             .orElse(null);
 
-            boolean isNewCandle = marketPrice == null;
+            boolean isNew = marketPrice == null;
+            boolean hasOhlcChanged;
 
-            if (isNewCandle) {
+            if (isNew) {
                 marketPrice = new MarketPrice();
-
                 marketPrice.setInstrument(instrument);
                 marketPrice.setDataSource(dataSource);
                 marketPrice.setTimeframe(timeframe);
                 marketPrice.setCandleTime(candleTime);
-            }
 
-            // Insert new values or update the existing candle.
-            marketPrice.setOpen(candle.o());
-            marketPrice.setHigh(candle.h());
-            marketPrice.setLow(candle.l());
-            marketPrice.setClose(candle.c());
+                hasOhlcChanged = true;
 
-            // Provider volume has not been confirmed as traded volume.
-            marketPrice.setVolume(null);
-
-            marketPrice.setSourceTimestamp(candleTime);
-            marketPrice.setRetrievedAt(retrievedAt);
-
-            marketPriceRepository.save(marketPrice);
-
-            if (isNewCandle) {
-                insertedCount++;
             } else {
-                updatedCount++;
+                hasOhlcChanged =
+                        !sameValue(marketPrice.getOpen(), candle.o())
+                        || !sameValue(marketPrice.getHigh(), candle.h())
+                        || !sameValue(marketPrice.getLow(), candle.l())
+                        || !sameValue(marketPrice.getClose(), candle.c());
             }
+
+            if (hasOhlcChanged) {
+                marketPrice.setOpen(candle.o());
+                marketPrice.setHigh(candle.h());
+                marketPrice.setLow(candle.l());
+                marketPrice.setClose(candle.c());
+
+                marketPrice.setVolume(null);
+                marketPrice.setSourceTimestamp(candleTime);
+
+                if (isNew) {
+                    insertedCount++;
+                } else {
+                    updatedCount++;
+                }
+
+                if (latestChangedCandleTime == null
+                        || candleTime.isAfter(latestChangedCandleTime)) {
+                    latestChangedCandleTime = candleTime;
+                }
+
+            } else {
+                unchangedCount++;
+            }
+
+            marketPrice.setRetrievedAt(retrievedAt);
+            marketPriceRepository.save(marketPrice);
         }
 
-        int savedCount = insertedCount + updatedCount;
+        MarketDataIngestionResult result =
+                new MarketDataIngestionResult(
+                        normalizedSymbol,
+                        timeframe,
+                        returnedCount,
+                        insertedCount,
+                        updatedCount,
+                        unchangedCount,
+                        outOfRangeCount,
+                        futureCandleCount,
+                        latestCandleTime,
+                        latestChangedCandleTime
+                );
 
         log.info(
-                "Historical candle import completed: symbol={}, timeframe={}, providerReturned={}, firstCandle={}, lastCandle={}, inserted={}, updated={}, skippedOutOfRange={}, skippedFuture={}, totalSavedOrUpdated={}",
+                "Market-data ingestion result: symbol={}, timeframe={}, providerReturned={}, inserted={}, updated={}, unchanged={}, skippedOutOfRange={}, skippedFuture={}, latestCandle={}, latestChangedCandle={}, changedCount={}",
                 normalizedSymbol,
                 timeframe,
                 returnedCount,
-                firstCandleTime,
-                lastCandleTime,
                 insertedCount,
                 updatedCount,
+                unchangedCount,
                 outOfRangeCount,
                 futureCandleCount,
-                savedCount
+                latestCandleTime,
+                latestChangedCandleTime,
+                result.changedCount()
         );
 
-        return savedCount;
+        return result;
+    }
+
+    private boolean sameValue(BigDecimal first, BigDecimal second) {
+        return first != null
+                && second != null
+                && first.compareTo(second) == 0;
     }
 
     private void validateDateRange(String start, String end) {
@@ -269,7 +307,7 @@ public class MarketPriceIngestionService {
         try {
             startDate = LocalDate.parse(start);
             endDate = LocalDate.parse(end);
-        } catch (Exception e) {
+        } catch (Exception exception) {
             throw new IllegalArgumentException(
                     "Dates must use YYYY-MM-DD format.");
         }

@@ -42,6 +42,9 @@ public class ForecastingService {
     private static final LocalTime DAILY_MARKET_REOPEN =
             LocalTime.of(18, 0);
 
+    private static final BigDecimal MINIMUM_DECISION_CONFIDENCE =
+            new BigDecimal("50.0000");
+
     private static final long FIFTEEN_MINUTES = 15 * 60L;
     private static final long ONE_HOUR = 60 * 60L;
     private static final long FOUR_HOURS = 4 * 60 * 60L;
@@ -94,7 +97,6 @@ public class ForecastingService {
         OffsetDateTime generatedAt =
                 OffsetDateTime.now(ZoneOffset.UTC);
 
-        // Never generate forecasts while the XAU/USD market is closed.
         if (!isMarketOpenAt(generatedAt)) {
             throw new IllegalStateException(
                     "XAU/USD market is currently closed. "
@@ -112,7 +114,6 @@ public class ForecastingService {
                         normalizedTimeframe
                 );
 
-        // Prevent duplicate forecasts for the same target period.
         if (alreadyGenerated(
                 instrument,
                 normalizedTimeframe,
@@ -130,7 +131,6 @@ public class ForecastingService {
             return ForecastResponse.from(existingForecast);
         }
 
-        // Run price-action analysis.
         ForexPulseForecastingEngine.TimeframeForecast analysis =
                 forecastingEngine.analyzeTimeframe(
                         normalizedSymbol,
@@ -165,8 +165,25 @@ public class ForecastingService {
             direction = "NEUTRAL";
         }
 
-        // A directional bias is not a validated price target.
-        // Keep predictedPrice null until a target model is validated.
+        // This is heuristic strategy confidence, not win probability.
+        BigDecimal confidenceScore =
+                analysis.confidencePercentage();
+
+        if (confidenceScore == null
+                || confidenceScore.compareTo(BigDecimal.ZERO) < 0
+                || confidenceScore.compareTo(new BigDecimal("100")) > 0) {
+
+            confidenceScore = BigDecimal.ZERO;
+        }
+
+        // Individual confirmed strategies can make their own decisions.
+        // A minimum confidence of 50% is required.
+        String signal = determineIndividualSignal(
+                direction,
+                confidenceScore
+        );
+
+        // No validated price-target model exists yet.
         BigDecimal predictedPrice = null;
 
         Forecast forecast = new Forecast();
@@ -178,11 +195,11 @@ public class ForecastingService {
         forecast.setPredictedPrice(predictedPrice);
         forecast.setPredictedDirection(direction);
 
-        // Probability remains unavailable until validated.
-        forecast.setConfidenceScore(null);
+        // Persist heuristic confidence.
+        forecast.setConfidenceScore(confidenceScore);
 
-        // No BUY/SELL without validated forecasting evidence.
-        forecast.setSignal("WAIT");
+        // Persist individual strategy decision.
+        forecast.setSignal(signal);
 
         forecast.setModelName("ForexPulse Price Action");
         forecast.setModelVersion("2.1");
@@ -196,14 +213,29 @@ public class ForecastingService {
         return ForecastResponse.from(savedForecast);
     }
 
+    private String determineIndividualSignal(
+            String direction,
+            BigDecimal confidenceScore) {
+
+        if (confidenceScore.compareTo(
+                MINIMUM_DECISION_CONFIDENCE) < 0) {
+
+            return "WAIT";
+        }
+
+        return switch (direction) {
+            case "UP" -> "BUY";
+            case "DOWN" -> "SELL";
+            default -> "WAIT";
+        };
+    }
+
     private boolean alreadyGenerated(
             Instrument instrument,
             String timeframe,
             OffsetDateTime generatedAt,
             OffsetDateTime targetTime) {
 
-        // Daily forecasts are identified by their actual New York
-        // session close, not by a fixed 24-hour UTC slot.
         if ("1D".equals(timeframe)) {
 
             return forecastRepository
@@ -287,7 +319,6 @@ public class ForecastingService {
                 Instant.ofEpochSecond(nextBoundary)
                         .atOffset(ZoneOffset.UTC);
 
-        // Skip boundaries whose entire candle interval is not tradable.
         for (int i = 0; i < MAX_BOUNDARY_SEARCH_STEPS; i++) {
 
             OffsetDateTime candleStart =
@@ -308,8 +339,6 @@ public class ForecastingService {
             OffsetDateTime start,
             OffsetDateTime end) {
 
-        // Check the complete interval, not only its ending time.
-        // This prevents candles from crossing weekends or daily breaks.
         OffsetDateTime cursor = start;
 
         while (cursor.isBefore(end)) {
@@ -335,22 +364,18 @@ public class ForecastingService {
         LocalTime localTime =
                 newYorkTime.toLocalTime();
 
-        // Saturday: closed all day.
         if (day == DayOfWeek.SATURDAY) {
             return false;
         }
 
-        // Sunday: closed until the weekly reopening.
         if (day == DayOfWeek.SUNDAY) {
             return !localTime.isBefore(DAILY_MARKET_REOPEN);
         }
 
-        // Friday: closed from 17:00 New York time.
         if (day == DayOfWeek.FRIDAY) {
             return localTime.isBefore(DAILY_SESSION_CLOSE);
         }
 
-        // Monday through Thursday: daily maintenance break.
         return localTime.isBefore(DAILY_SESSION_CLOSE)
                 || !localTime.isBefore(DAILY_MARKET_REOPEN);
     }

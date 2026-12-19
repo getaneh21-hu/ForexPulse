@@ -109,7 +109,6 @@ public class TimeframeAggregationService {
         OffsetDateTime utcTo =
                 to.withOffsetSameInstant(ZoneOffset.UTC);
 
-        // Load original SiftingIO hourly candles first.
         List<MarketPrice> providerCandles =
                 marketPriceRepository
                         .findByInstrumentAndDataSourceAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
@@ -119,7 +118,6 @@ public class TimeframeAggregationService {
                                 utcFrom,
                                 utcTo);
 
-        // Load reconstructed hourly candles separately.
         List<MarketPrice> derivedCandles =
                 marketPriceRepository
                         .findByInstrumentAndDataSourceAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
@@ -132,7 +130,7 @@ public class TimeframeAggregationService {
         Map<OffsetDateTime, MarketPrice> hourlyByTime =
                 new HashMap<>();
 
-        // Original provider data always has priority.
+        // Original SiftingIO candles always have priority.
         for (MarketPrice candle : providerCandles) {
 
             validateHourlyCandle(candle);
@@ -144,7 +142,7 @@ public class TimeframeAggregationService {
             hourlyByTime.put(timestamp, candle);
         }
 
-        // Use reconstructed data only when original data is missing.
+        // Use derived hourly candles only when provider data is absent.
         for (MarketPrice candle : derivedCandles) {
 
             validateHourlyCandle(candle);
@@ -177,7 +175,9 @@ public class TimeframeAggregationService {
             bucketStarts.add(bucketStart);
         }
 
-        int importedCount = 0;
+        int insertedCount = 0;
+        int updatedCount = 0;
+        int unchangedCount = 0;
         int skippedCount = 0;
 
         OffsetDateTime now =
@@ -193,7 +193,7 @@ public class TimeframeAggregationService {
                 bucketEnd = getDailySessionEnd(bucketStart);
             }
 
-            // Never create unfinished candles.
+            // Never aggregate an unfinished candle.
             if (bucketEnd.isAfter(now)) {
                 skippedCount++;
                 continue;
@@ -223,6 +223,8 @@ public class TimeframeAggregationService {
                     break;
                 }
 
+                validateHourlyCandle(hourly);
+
                 if (hourly.getHigh().compareTo(high) > 0) {
                     high = hourly.getHigh();
                 }
@@ -241,53 +243,114 @@ public class TimeframeAggregationService {
                 continue;
             }
 
-            boolean alreadyExists =
+            // Find an existing derived candle at this exact timestamp.
+            List<MarketPrice> existingCandles =
                     marketPriceRepository
-                            .existsByInstrumentAndDataSourceAndTimeframeAndCandleTime(
+                            .findByInstrumentAndDataSourceAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
                                     instrument,
                                     derivedSource,
                                     timeframe,
-                                    bucketStart);
+                                    bucketStart,
+                                    bucketStart
+                            );
 
-            if (alreadyExists) {
-                skippedCount++;
-                continue;
+            MarketPrice result;
+
+            if (existingCandles.isEmpty()) {
+
+                result = new MarketPrice();
+
+                result.setInstrument(instrument);
+                result.setDataSource(derivedSource);
+                result.setTimeframe(timeframe);
+                result.setCandleTime(bucketStart);
+
+                result.setOpen(first.getOpen());
+                result.setHigh(high);
+                result.setLow(low);
+                result.setClose(close);
+
+                result.setVolume(null);
+                result.setSourceTimestamp(bucketStart);
+                result.setRetrievedAt(now);
+
+                marketPriceRepository.save(result);
+
+                insertedCount++;
+
+            } else {
+
+                result = existingCandles.get(0);
+
+                boolean changed = hasOhlcChanges(
+                        result,
+                        first.getOpen(),
+                        high,
+                        low,
+                        close
+                );
+
+                if (!changed) {
+                    unchangedCount++;
+                    continue;
+                }
+
+                // Correct an existing derived candle.
+                result.setOpen(first.getOpen());
+                result.setHigh(high);
+                result.setLow(low);
+                result.setClose(close);
+
+                result.setSourceTimestamp(bucketStart);
+                result.setRetrievedAt(now);
+
+                marketPriceRepository.save(result);
+
+                updatedCount++;
             }
-
-            MarketPrice result = new MarketPrice();
-
-            result.setInstrument(instrument);
-            result.setDataSource(derivedSource);
-            result.setTimeframe(timeframe);
-            result.setCandleTime(bucketStart);
-
-            result.setOpen(first.getOpen());
-            result.setHigh(high);
-            result.setLow(low);
-            result.setClose(close);
-
-            result.setVolume(null);
-            result.setSourceTimestamp(bucketStart);
-            result.setRetrievedAt(now);
-
-            marketPriceRepository.save(result);
-
-            importedCount++;
         }
 
+        int changedCount = insertedCount + updatedCount;
+
         log.info(
-                "Timeframe aggregation completed: symbol={}, timeframe={}, providerSource={}, derivedSource={}, providerHourlyCandles={}, derivedHourlyCandles={}, imported={}, skipped={}",
+                "Timeframe aggregation completed: symbol={}, timeframe={}, providerSource={}, derivedSource={}, providerHourlyCandles={}, derivedHourlyCandles={}, inserted={}, updated={}, unchanged={}, skipped={}, changedTotal={}",
                 symbol,
                 timeframe,
                 PROVIDER_KEY,
                 DERIVED_SOURCE_KEY,
                 providerCandles.size(),
                 derivedCandles.size(),
-                importedCount,
-                skippedCount
+                insertedCount,
+                updatedCount,
+                unchangedCount,
+                skippedCount,
+                changedCount
         );
 
-        return importedCount;
+        // The scheduler uses this to decide whether to generate forecasts.
+        return changedCount;
+    }
+
+    private boolean hasOhlcChanges(
+            MarketPrice existing,
+            BigDecimal open,
+            BigDecimal high,
+            BigDecimal low,
+            BigDecimal close) {
+
+        return !sameValue(existing.getOpen(), open)
+                || !sameValue(existing.getHigh(), high)
+                || !sameValue(existing.getLow(), low)
+                || !sameValue(existing.getClose(), close);
+    }
+
+    private boolean sameValue(
+            BigDecimal first,
+            BigDecimal second) {
+
+        return first != null
+                && second != null
+                && first.compareTo(second) == 0;
     }
 
     private OffsetDateTime getDailySessionStart(
