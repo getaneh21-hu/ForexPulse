@@ -4,6 +4,7 @@ package com.getaneh.forexpulse.service;
 import com.getaneh.forexpulse.entity.DataSource;
 import com.getaneh.forexpulse.entity.Instrument;
 import com.getaneh.forexpulse.entity.MarketPrice;
+import com.getaneh.forexpulse.marketdata.MarketSessionService;
 import com.getaneh.forexpulse.repository.DataSourceRepository;
 import com.getaneh.forexpulse.repository.InstrumentRepository;
 import com.getaneh.forexpulse.repository.MarketPriceRepository;
@@ -14,7 +15,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
@@ -45,30 +45,21 @@ public class TimeframeAggregationService {
     private static final LocalTime DAILY_SESSION_START =
             LocalTime.of(17, 0);
 
-    private static final LocalTime SUNDAY_MARKET_OPEN =
-            LocalTime.of(18, 0);
-
-    private static final LocalTime FRIDAY_MARKET_CLOSE =
-            LocalTime.of(17, 0);
-
-    private static final LocalTime DAILY_BREAK_START =
-            LocalTime.of(17, 0);
-
-    private static final LocalTime DAILY_BREAK_END =
-            LocalTime.of(18, 0);
-
     private final InstrumentRepository instrumentRepository;
     private final DataSourceRepository dataSourceRepository;
     private final MarketPriceRepository marketPriceRepository;
+    private final MarketSessionService marketSessionService;
 
     public TimeframeAggregationService(
             InstrumentRepository instrumentRepository,
             DataSourceRepository dataSourceRepository,
-            MarketPriceRepository marketPriceRepository) {
+            MarketPriceRepository marketPriceRepository,
+            MarketSessionService marketSessionService) {
 
         this.instrumentRepository = instrumentRepository;
         this.dataSourceRepository = dataSourceRepository;
         this.marketPriceRepository = marketPriceRepository;
+        this.marketSessionService = marketSessionService;
     }
 
     /**
@@ -235,11 +226,6 @@ public class TimeframeAggregationService {
                 continue;
             }
 
-            /*
-             * Track the latest elapsed bucket before checking
-             * completeness. A newer incomplete bucket must not
-             * make an older correction look like the latest change.
-             */
             if (latestCompletedBucketTime == null
                     || bucketStart.isAfter(latestCompletedBucketTime)) {
 
@@ -437,35 +423,14 @@ public class TimeframeAggregationService {
     }
 
     /**
-     * Forex trading schedule:
-     * Sunday opens at 18:00 New York time.
-     * Monday-Thursday close daily from 17:00 to 18:00.
-     * Friday closes at 17:00.
-     * Saturday is closed.
+     * Uses the shared market-session service as the authority.
      */
     private boolean isMarketOpenForHourlyCandle(
             OffsetDateTime candleTime) {
 
-        ZonedDateTime marketTime =
-                candleTime.atZoneSameInstant(MARKET_ZONE);
-
-        DayOfWeek day = marketTime.getDayOfWeek();
-        LocalTime time = marketTime.toLocalTime();
-
-        if (day == DayOfWeek.SATURDAY) {
-            return false;
-        }
-
-        if (day == DayOfWeek.SUNDAY) {
-            return !time.isBefore(SUNDAY_MARKET_OPEN);
-        }
-
-        if (day == DayOfWeek.FRIDAY) {
-            return time.isBefore(FRIDAY_MARKET_CLOSE);
-        }
-
-        return time.isBefore(DAILY_BREAK_START)
-                || !time.isBefore(DAILY_BREAK_END);
+        return marketSessionService.isMarketOpenAt(
+                candleTime.toInstant()
+        );
     }
 
     private boolean hasOhlcChanges(
@@ -556,7 +521,6 @@ public class TimeframeAggregationService {
 
     /**
      * Detailed aggregation result.
-     * Kept inside this service: no additional Java file is required.
      */
     public record AggregationResult(
             String symbol,

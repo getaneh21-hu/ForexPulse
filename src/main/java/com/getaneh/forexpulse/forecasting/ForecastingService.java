@@ -5,6 +5,7 @@ import com.getaneh.forexpulse.analysis.ForexPulseForecastingEngine;
 import com.getaneh.forexpulse.dto.ForecastResponse;
 import com.getaneh.forexpulse.entity.Forecast;
 import com.getaneh.forexpulse.entity.Instrument;
+import com.getaneh.forexpulse.marketdata.MarketSessionService;
 import com.getaneh.forexpulse.repository.ForecastRepository;
 import com.getaneh.forexpulse.repository.InstrumentRepository;
 
@@ -39,12 +40,6 @@ public class ForecastingService {
     private static final LocalTime DAILY_SESSION_CLOSE =
             LocalTime.of(17, 0);
 
-    private static final LocalTime DAILY_MARKET_REOPEN =
-            LocalTime.of(18, 0);
-
-    private static final BigDecimal MINIMUM_DECISION_CONFIDENCE =
-            new BigDecimal("50.0000");
-
     private static final long FIFTEEN_MINUTES = 15 * 60L;
     private static final long ONE_HOUR = 60 * 60L;
     private static final long FOUR_HOURS = 4 * 60 * 60L;
@@ -54,15 +49,18 @@ public class ForecastingService {
     private final ForexPulseForecastingEngine forecastingEngine;
     private final InstrumentRepository instrumentRepository;
     private final ForecastRepository forecastRepository;
+    private final MarketSessionService marketSessionService;
 
     public ForecastingService(
             ForexPulseForecastingEngine forecastingEngine,
             InstrumentRepository instrumentRepository,
-            ForecastRepository forecastRepository) {
+            ForecastRepository forecastRepository,
+            MarketSessionService marketSessionService) {
 
         this.forecastingEngine = forecastingEngine;
         this.instrumentRepository = instrumentRepository;
         this.forecastRepository = forecastRepository;
+        this.marketSessionService = marketSessionService;
     }
 
     @Transactional
@@ -176,8 +174,7 @@ public class ForecastingService {
             confidenceScore = BigDecimal.ZERO;
         }
 
-        // Individual confirmed strategies can make their own decisions.
-        // A minimum confidence of 50% is required.
+        // Individual timeframe forecasts must always remain WAIT.
         String signal = determineIndividualSignal(
                 direction,
                 confidenceScore
@@ -195,10 +192,10 @@ public class ForecastingService {
         forecast.setPredictedPrice(predictedPrice);
         forecast.setPredictedDirection(direction);
 
-        // Persist heuristic confidence.
+        // Persist heuristic confidence, not win probability.
         forecast.setConfidenceScore(confidenceScore);
 
-        // Persist individual strategy decision.
+        // Individual timeframe signal is always WAIT.
         forecast.setSignal(signal);
 
         forecast.setModelName("ForexPulse Price Action");
@@ -217,17 +214,7 @@ public class ForecastingService {
             String direction,
             BigDecimal confidenceScore) {
 
-        if (confidenceScore.compareTo(
-                MINIMUM_DECISION_CONFIDENCE) < 0) {
-
-            return "WAIT";
-        }
-
-        return switch (direction) {
-            case "UP" -> "BUY";
-            case "DOWN" -> "SELL";
-            default -> "WAIT";
-        };
+        return "WAIT";
     }
 
     private boolean alreadyGenerated(
@@ -354,30 +341,7 @@ public class ForecastingService {
     }
 
     private boolean isMarketOpenAt(OffsetDateTime time) {
-
-        ZonedDateTime newYorkTime =
-                time.atZoneSameInstant(NEW_YORK_ZONE);
-
-        DayOfWeek day =
-                newYorkTime.getDayOfWeek();
-
-        LocalTime localTime =
-                newYorkTime.toLocalTime();
-
-        if (day == DayOfWeek.SATURDAY) {
-            return false;
-        }
-
-        if (day == DayOfWeek.SUNDAY) {
-            return !localTime.isBefore(DAILY_MARKET_REOPEN);
-        }
-
-        if (day == DayOfWeek.FRIDAY) {
-            return localTime.isBefore(DAILY_SESSION_CLOSE);
-        }
-
-        return localTime.isBefore(DAILY_SESSION_CLOSE)
-                || !localTime.isBefore(DAILY_MARKET_REOPEN);
+        return marketSessionService.isMarketOpenAt(time.toInstant());
     }
 
     private OffsetDateTime nextNewYorkDailyClose(

@@ -4,6 +4,7 @@ package com.getaneh.forexpulse.service;
 import com.getaneh.forexpulse.dto.AuthResponse;
 import com.getaneh.forexpulse.dto.LoginRequest;
 import com.getaneh.forexpulse.dto.RegisterRequest;
+import com.getaneh.forexpulse.dto.RegistrationResponse;
 import com.getaneh.forexpulse.entity.User;
 import com.getaneh.forexpulse.repository.UserRepository;
 import com.getaneh.forexpulse.security.JwtService;
@@ -22,6 +23,7 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final AuthenticationManager authenticationManager;
     private final JwtService jwtService;
+    private final RefreshTokenService refreshTokenService;
     private final boolean registrationEnabled;
 
     public AuthService(
@@ -29,20 +31,23 @@ public class AuthService {
             PasswordEncoder passwordEncoder,
             AuthenticationManager authenticationManager,
             JwtService jwtService,
+            RefreshTokenService refreshTokenService,
             @Value("${app.registration.enabled:true}") boolean registrationEnabled) {
 
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.authenticationManager = authenticationManager;
         this.jwtService = jwtService;
+        this.refreshTokenService = refreshTokenService;
         this.registrationEnabled = registrationEnabled;
     }
 
-    public AuthResponse register(RegisterRequest request) {
+    public RegistrationResponse register(RegisterRequest request) {
 
         if (!registrationEnabled) {
             throw new ResponseStatusException(
-                    HttpStatus.FORBIDDEN, "Registration is disabled");
+                    HttpStatus.FORBIDDEN,
+                    "Registration is disabled");
         }
 
         String username = request.getUsername().trim();
@@ -50,32 +55,38 @@ public class AuthService {
 
         if (userRepository.existsByUsername(username)) {
             throw new ResponseStatusException(
-                    HttpStatus.CONFLICT, "Username is already taken");
+                    HttpStatus.CONFLICT,
+                    "Username is already taken");
         }
 
         if (userRepository.existsByEmail(email)) {
             throw new ResponseStatusException(
-                    HttpStatus.CONFLICT, "Email is already registered");
+                    HttpStatus.CONFLICT,
+                    "Email is already registered");
         }
 
         User user = new User();
         user.setUsername(username);
         user.setEmail(email);
-        user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
+        user.setPasswordHash(
+                passwordEncoder.encode(request.getPassword()));
         user.setRole("USER");
+
+        // New accounts require administrator approval.
+        user.setEnabled(false);
 
         User savedUser = userRepository.save(user);
 
-        String token = jwtService.generateToken(savedUser.getUsername());
-
-        return new AuthResponse(
-                token,
+        // Never issue tokens to pending accounts.
+        return new RegistrationResponse(
+                "Registration successful. Your account is awaiting administrator approval.",
                 savedUser.getUsername(),
                 savedUser.getEmail(),
-                savedUser.getRole());
+                "PENDING_APPROVAL"
+        );
     }
 
-    public AuthResponse login(LoginRequest request) {
+    public LoginResult login(LoginRequest request) {
 
         authenticationManager.authenticate(
                 new UsernamePasswordAuthenticationToken(
@@ -87,12 +98,29 @@ public class AuthService {
                         HttpStatus.UNAUTHORIZED,
                         "Invalid username or password"));
 
-        String token = jwtService.generateToken(user.getUsername());
+        if (!user.isEnabled()) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Account is awaiting administrator approval or is disabled");
+        }
 
-        return new AuthResponse(
-                token,
+        String accessToken =
+                jwtService.generateToken(user.getUsername());
+
+        String refreshToken =
+                refreshTokenService.createRefreshToken(user);
+
+        AuthResponse response = new AuthResponse(
+                accessToken,
                 user.getUsername(),
                 user.getEmail(),
                 user.getRole());
+
+        return new LoginResult(response, refreshToken);
+    }
+
+    public record LoginResult(
+            AuthResponse response,
+            String refreshToken) {
     }
 }
