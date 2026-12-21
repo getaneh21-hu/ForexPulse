@@ -22,6 +22,8 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
 
 @Service
 public class MarketPriceIngestionService {
@@ -162,9 +164,20 @@ public class MarketPriceIngestionService {
         int unchangedCount = 0;
         int outOfRangeCount = 0;
         int futureCandleCount = 0;
+        int duplicateCount = 0;
 
         OffsetDateTime latestCandleTime = null;
         OffsetDateTime latestChangedCandleTime = null;
+
+        /*
+         * Validate and deduplicate the complete provider response
+         * before performing any database lookup or save.
+         */
+        Map<OffsetDateTime, SiftingIoCandle> uniqueCandles =
+                new TreeMap<>();
+
+        OffsetDateTime retrievedAt =
+                OffsetDateTime.now(ZoneOffset.UTC);
 
         for (SiftingIoCandle candle : response.data()) {
 
@@ -184,9 +197,6 @@ public class MarketPriceIngestionService {
                 continue;
             }
 
-            OffsetDateTime retrievedAt =
-                    OffsetDateTime.now(ZoneOffset.UTC);
-
             if (candleTime.isAfter(retrievedAt)) {
                 futureCandleCount++;
                 continue;
@@ -194,8 +204,37 @@ public class MarketPriceIngestionService {
 
             validateCandle(candle);
 
+            SiftingIoCandle existing =
+                    uniqueCandles.putIfAbsent(candleTime, candle);
+
+            if (existing != null) {
+
+                if (!sameCandle(existing, candle)) {
+                    throw new IllegalStateException(
+                            "SiftingIO returned conflicting candles "
+                                    + "for the same timestamp. "
+                                    + "Symbol=" + normalizedSymbol
+                                    + ", timeframe=" + timeframe
+                                    + ", candleTime=" + candleTime
+                    );
+                }
+
+                duplicateCount++;
+            }
+        }
+
+        /*
+         * Save only after the complete response passes validation.
+         */
+        for (Map.Entry<OffsetDateTime, SiftingIoCandle> entry
+                : uniqueCandles.entrySet()) {
+
+            OffsetDateTime candleTime = entry.getKey();
+            SiftingIoCandle candle = entry.getValue();
+
             if (latestCandleTime == null
                     || candleTime.isAfter(latestCandleTime)) {
+
                 latestCandleTime = candleTime;
             }
 
@@ -209,7 +248,7 @@ public class MarketPriceIngestionService {
                             .orElse(null);
 
             boolean isNew = marketPrice == null;
-            boolean hasOhlcChanged;
+            boolean hasMarketDataChanged;
 
             if (isNew) {
                 marketPrice = new MarketPrice();
@@ -218,23 +257,28 @@ public class MarketPriceIngestionService {
                 marketPrice.setTimeframe(timeframe);
                 marketPrice.setCandleTime(candleTime);
 
-                hasOhlcChanged = true;
+                hasMarketDataChanged = true;
 
             } else {
-                hasOhlcChanged =
+                hasMarketDataChanged =
                         !sameValue(marketPrice.getOpen(), candle.o())
                         || !sameValue(marketPrice.getHigh(), candle.h())
                         || !sameValue(marketPrice.getLow(), candle.l())
-                        || !sameValue(marketPrice.getClose(), candle.c());
+                        || !sameValue(marketPrice.getClose(), candle.c())
+                        || !sameNullableValue(
+                                marketPrice.getVolume(), candle.v());
             }
 
-            if (hasOhlcChanged) {
+            if (hasMarketDataChanged) {
+
                 marketPrice.setOpen(candle.o());
                 marketPrice.setHigh(candle.h());
                 marketPrice.setLow(candle.l());
                 marketPrice.setClose(candle.c());
 
-                marketPrice.setVolume(null);
+                // Preserve the volume supplied by SiftingIO.
+                marketPrice.setVolume(candle.v());
+
                 marketPrice.setSourceTimestamp(candleTime);
 
                 if (isNew) {
@@ -245,6 +289,7 @@ public class MarketPriceIngestionService {
 
                 if (latestChangedCandleTime == null
                         || candleTime.isAfter(latestChangedCandleTime)) {
+
                     latestChangedCandleTime = candleTime;
                 }
 
@@ -271,10 +316,12 @@ public class MarketPriceIngestionService {
                 );
 
         log.info(
-                "Market-data ingestion result: symbol={}, timeframe={}, providerReturned={}, inserted={}, updated={}, unchanged={}, skippedOutOfRange={}, skippedFuture={}, latestCandle={}, latestChangedCandle={}, changedCount={}",
+                "Market-data ingestion result: symbol={}, timeframe={}, providerReturned={}, uniqueCandles={}, identicalDuplicates={}, inserted={}, updated={}, unchanged={}, skippedOutOfRange={}, skippedFuture={}, latestCandle={}, latestChangedCandle={}, changedCount={}",
                 normalizedSymbol,
                 timeframe,
                 returnedCount,
+                uniqueCandles.size(),
+                duplicateCount,
                 insertedCount,
                 updatedCount,
                 unchangedCount,
@@ -288,10 +335,35 @@ public class MarketPriceIngestionService {
         return result;
     }
 
-    private boolean sameValue(BigDecimal first, BigDecimal second) {
+    private boolean sameCandle(
+            SiftingIoCandle first,
+            SiftingIoCandle second) {
+
+        return sameValue(first.o(), second.o())
+                && sameValue(first.h(), second.h())
+                && sameValue(first.l(), second.l())
+                && sameValue(first.c(), second.c())
+                && sameNullableValue(first.v(), second.v());
+    }
+
+    private boolean sameValue(
+            BigDecimal first,
+            BigDecimal second) {
+
         return first != null
                 && second != null
                 && first.compareTo(second) == 0;
+    }
+
+    private boolean sameNullableValue(
+            BigDecimal first,
+            BigDecimal second) {
+
+        if (first == null || second == null) {
+            return first == second;
+        }
+
+        return first.compareTo(second) == 0;
     }
 
     private void validateDateRange(String start, String end) {
@@ -346,6 +418,11 @@ public class MarketPriceIngestionService {
 
             throw new IllegalStateException(
                     "SiftingIO returned invalid OHLC candle values.");
+        }
+
+        if (candle.v() != null && candle.v().signum() < 0) {
+            throw new IllegalStateException(
+                    "SiftingIO returned negative candle volume.");
         }
     }
 }

@@ -16,7 +16,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -67,6 +66,11 @@ public class SiftingIoMarketDataClient {
                     "Instrument symbol is required.");
         }
 
+        if (interval == null || interval.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Historical candle interval is required.");
+        }
+
         String normalizedAssetClass =
                 assetClass == null
                         ? ""
@@ -86,10 +90,8 @@ public class SiftingIoMarketDataClient {
                             + normalizedAssetClass);
         }
 
-        String normalizedPair =
-                pair.replace("/", "")
-                        .trim()
-                        .toUpperCase(Locale.ROOT);
+        String normalizedPair = normalizeSymbol(pair);
+        String normalizedInterval = normalizeInterval(interval);
 
         List<SiftingIoCandle> allCandles = new ArrayList<>();
         Set<String> usedCursors = new HashSet<>();
@@ -105,7 +107,7 @@ public class SiftingIoMarketDataClient {
                     normalizedPair,
                     start,
                     end,
-                    interval,
+                    normalizedInterval,
                     cursor
             );
 
@@ -113,7 +115,7 @@ public class SiftingIoMarketDataClient {
                     "SiftingIO historical request: assetClass={}, pair={}, interval={}, start={}, end={}, page={}",
                     normalizedAssetClass,
                     normalizedPair,
-                    interval,
+                    normalizedInterval,
                     start,
                     end,
                     pageNumber + 1
@@ -131,32 +133,31 @@ public class SiftingIoMarketDataClient {
 
             pageNumber++;
 
-            String returnedInterval = page.meta().interval();
+            validateResponseMetadata(
+                    page.meta(),
+                    normalizedPair,
+                    normalizedInterval,
+                    pageNumber
+            );
 
             log.info(
-                    "SiftingIO response metadata: requestedInterval={}, returnedInterval={}, candleCount={}",
-                    interval,
-                    returnedInterval,
+                    "SiftingIO response metadata validated: symbol={}, interval={}, page={}, candleCount={}",
+                    page.meta().symbol(),
+                    page.meta().interval(),
+                    pageNumber,
                     page.data().size()
             );
 
             // Diagnostic: inspect raw SiftingIO Gold 15M candles.
             if (normalizedAssetClass.equals("METAL")
                     && normalizedPair.equals("XAUUSD")
-                    && interval.equalsIgnoreCase("15m")) {
+                    && normalizedInterval.equals("15m")) {
 
                 page.data().stream()
-                        .filter(candle -> {
-                            Instant timestamp =
-                                    Instant.ofEpochMilli(candle.t());
-
-                            return !timestamp.isBefore(
-                                    Instant.parse(
-                                            "2026-12-04T20:00:00Z"));
-                        })
+                        .filter(candle -> candle != null)
                         .forEach(candle -> log.info(
                                 "RAW SIFTINGIO GOLD 15M: timestamp={}, open={}, high={}, low={}, close={}, volume={}",
-                                Instant.ofEpochMilli(candle.t()),
+                                java.time.Instant.ofEpochMilli(candle.t()),
                                 candle.o(),
                                 candle.h(),
                                 candle.l(),
@@ -165,7 +166,14 @@ public class SiftingIoMarketDataClient {
                         ));
             }
 
-            // Add each page exactly once.
+            /*
+             * Metadata must pass validation before page data
+             * is accepted.
+             *
+             * Duplicate timestamp and conflicting OHLC detection
+             * remains in MarketPriceIngestionService, which processes
+             * the complete result across all pages.
+             */
             allCandles.addAll(page.data());
 
             finalMeta = page.meta();
@@ -179,7 +187,7 @@ public class SiftingIoMarketDataClient {
                     "SiftingIO historical page retrieved: assetClass={}, pair={}, interval={}, page={}, candles={}, hasNextPage={}",
                     normalizedAssetClass,
                     normalizedPair,
-                    interval,
+                    normalizedInterval,
                     pageNumber,
                     page.data().size(),
                     hasNextPage
@@ -201,7 +209,7 @@ public class SiftingIoMarketDataClient {
                 "SiftingIO pagination completed: assetClass={}, pair={}, interval={}, pages={}, totalCandles={}",
                 normalizedAssetClass,
                 normalizedPair,
-                interval,
+                normalizedInterval,
                 pageNumber,
                 allCandles.size()
         );
@@ -215,6 +223,77 @@ public class SiftingIoMarketDataClient {
                         null
                 )
         );
+    }
+
+    private void validateResponseMetadata(
+            SiftingIoBarsResponse.Meta meta,
+            String requestedSymbol,
+            String requestedInterval,
+            int pageNumber) {
+
+        if (meta.symbol() == null || meta.symbol().isBlank()) {
+            throw new IllegalStateException(
+                    "SiftingIO response is missing its symbol metadata. "
+                            + "Page=" + pageNumber);
+        }
+
+        if (meta.interval() == null || meta.interval().isBlank()) {
+            throw new IllegalStateException(
+                    "SiftingIO response is missing its interval metadata. "
+                            + "Page=" + pageNumber);
+        }
+
+        String returnedSymbol = normalizeSymbol(meta.symbol());
+
+        if (!requestedSymbol.equals(returnedSymbol)) {
+            throw new IllegalStateException(
+                    "SiftingIO returned a different instrument symbol. "
+                            + "Requested=" + requestedSymbol
+                            + ", returned=" + returnedSymbol
+                            + ", page=" + pageNumber);
+        }
+
+        String returnedInterval = normalizeInterval(meta.interval());
+
+        if (!requestedInterval.equals(returnedInterval)) {
+            throw new IllegalStateException(
+                    "SiftingIO returned a different candle interval. "
+                            + "Requested=" + requestedInterval
+                            + ", returned=" + returnedInterval
+                            + ", page=" + pageNumber);
+        }
+    }
+
+    private String normalizeSymbol(String symbol) {
+
+        if (symbol == null || symbol.isBlank()) {
+            throw new IllegalArgumentException(
+                    "SiftingIO instrument symbol is required.");
+        }
+
+        return symbol.replace("/", "")
+                .trim()
+                .toUpperCase(Locale.ROOT);
+    }
+
+    private String normalizeInterval(String interval) {
+
+        if (interval == null || interval.isBlank()) {
+            throw new IllegalArgumentException(
+                    "SiftingIO candle interval is required.");
+        }
+
+        String normalized =
+                interval.trim().toLowerCase(Locale.ROOT);
+
+        if (!normalized.equals("15m")
+                && !normalized.equals("1h")) {
+
+            throw new IllegalArgumentException(
+                    "Unsupported SiftingIO interval: " + interval);
+        }
+
+        return normalized;
     }
 
     private String buildUrl(
@@ -275,16 +354,9 @@ public class SiftingIoMarketDataClient {
             if (response.statusCode() < 200
                     || response.statusCode() >= 300) {
 
-                String errorBody = new String(
-                        responseBody,
-                        StandardCharsets.UTF_8
-                );
-
                 throw new IllegalStateException(
                         "SiftingIO request failed. HTTP "
-                                + response.statusCode()
-                                + ": " + errorBody
-                );
+                                + response.statusCode());
             }
 
             return objectMapper.readValue(

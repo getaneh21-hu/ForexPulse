@@ -232,6 +232,8 @@ public class TimeframeAggregationService {
                 latestCompletedBucketTime = bucketStart;
             }
 
+
+
             List<OffsetDateTime> expectedMarketHours =
                     getExpectedMarketHours(bucketStart, bucketEnd);
 
@@ -240,11 +242,11 @@ public class TimeframeAggregationService {
                 continue;
             }
 
+
             MarketPrice first = null;
             BigDecimal high = null;
             BigDecimal low = null;
             BigDecimal close = null;
-
             boolean complete = true;
 
             for (OffsetDateTime expectedTime : expectedMarketHours) {

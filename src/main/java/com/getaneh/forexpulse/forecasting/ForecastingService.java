@@ -162,17 +162,19 @@ public class ForecastingService {
         if (!DIRECTIONS.contains(direction)) {
             direction = "NEUTRAL";
         }
+// This is heuristic strategy confidence, not win probability.
+BigDecimal confidenceScore =
+        analysis.confidencePercentage();
 
-        // This is heuristic strategy confidence, not win probability.
-        BigDecimal confidenceScore =
-                analysis.confidencePercentage();
+if (confidenceScore == null
+        || confidenceScore.compareTo(BigDecimal.ZERO) < 0
+        || confidenceScore.compareTo(new BigDecimal("100")) > 0) {
 
-        if (confidenceScore == null
-                || confidenceScore.compareTo(BigDecimal.ZERO) < 0
-                || confidenceScore.compareTo(new BigDecimal("100")) > 0) {
-
-            confidenceScore = BigDecimal.ZERO;
-        }
+    throw new IllegalStateException(
+            "Forecast confidence is missing or invalid for "
+                    + normalizedSymbol + " " + normalizedTimeframe
+    );
+}
 
         // Individual timeframe forecasts must always remain WAIT.
         String signal = determineIndividualSignal(

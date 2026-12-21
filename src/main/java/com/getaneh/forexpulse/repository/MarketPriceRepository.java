@@ -17,31 +17,56 @@ import java.util.Optional;
 public interface MarketPriceRepository
         extends JpaRepository<MarketPrice, Long> {
 
-    // Original query: used by internal market-data services.
+    // Raw instrument queries: intentionally include all providers.
     List<MarketPrice> findByInstrumentOrderByCandleTimeDesc(
             Instrument instrument
     );
 
-    // Paginated query: used by API services.
     List<MarketPrice> findByInstrumentOrderByCandleTimeDesc(
             Instrument instrument,
             Pageable pageable
     );
 
-    // Original query: preserves existing MarketDataService functionality.
+    // Timeframe-specific queries use the canonical provider.
+    @Query("""
+        SELECT mp
+        FROM MarketPrice mp
+        WHERE mp.instrument = :instrument
+          AND mp.timeframe = :timeframe
+          AND (
+                (:timeframe IN ('15M', '1H')
+                    AND mp.dataSource.providerKey = 'siftingio')
+                OR
+                (:timeframe IN ('4H', '1D')
+                    AND mp.dataSource.providerKey = 'forexpulse_derived')
+          )
+        ORDER BY mp.candleTime DESC
+        """)
     List<MarketPrice> findByInstrumentAndTimeframeOrderByCandleTimeDesc(
-            Instrument instrument,
-            String timeframe
+            @Param("instrument") Instrument instrument,
+            @Param("timeframe") String timeframe
     );
 
-    // Paginated query: prevents large API responses.
+    @Query("""
+        SELECT mp
+        FROM MarketPrice mp
+        WHERE mp.instrument = :instrument
+          AND mp.timeframe = :timeframe
+          AND (
+                (:timeframe IN ('15M', '1H')
+                    AND mp.dataSource.providerKey = 'siftingio')
+                OR
+                (:timeframe IN ('4H', '1D')
+                    AND mp.dataSource.providerKey = 'forexpulse_derived')
+          )
+        ORDER BY mp.candleTime DESC
+        """)
     List<MarketPrice> findByInstrumentAndTimeframeOrderByCandleTimeDesc(
-            Instrument instrument,
-            String timeframe,
+            @Param("instrument") Instrument instrument,
+            @Param("timeframe") String timeframe,
             Pageable pageable
     );
 
-    // Duplicate candle check.
     boolean existsByInstrumentAndDataSourceAndTimeframeAndCandleTime(
             Instrument instrument,
             DataSource dataSource,
@@ -49,7 +74,6 @@ public interface MarketPriceRepository
             OffsetDateTime candleTime
     );
 
-    // Find existing candle.
     Optional<MarketPrice>
     findByInstrumentAndDataSourceAndTimeframeAndCandleTime(
             Instrument instrument,
@@ -58,33 +82,7 @@ public interface MarketPriceRepository
             OffsetDateTime candleTime
     );
 
-    // Original date-range query.
-    List<MarketPrice>
-    findByInstrumentAndCandleTimeBetweenOrderByCandleTimeAsc(
-            Instrument instrument,
-            OffsetDateTime from,
-            OffsetDateTime to
-    );
-
-    // Paginated date-range query.
-    List<MarketPrice>
-    findByInstrumentAndCandleTimeBetweenOrderByCandleTimeAsc(
-            Instrument instrument,
-            OffsetDateTime from,
-            OffsetDateTime to,
-            Pageable pageable
-    );
-
-    // Date-range query with timeframe.
-    List<MarketPrice>
-    findByInstrumentAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
-            Instrument instrument,
-            String timeframe,
-            OffsetDateTime from,
-            OffsetDateTime to
-    );
-
-    // Date-range query with data source and timeframe.
+    // Explicit provider queries for ingestion and aggregation.
     List<MarketPrice>
     findByInstrumentAndDataSourceAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
             Instrument instrument,
@@ -94,13 +92,60 @@ public interface MarketPriceRepository
             OffsetDateTime to
     );
 
-    // Completed candles used by forecasting.
+    // Raw date-range queries: intentionally include all providers.
+    List<MarketPrice>
+    findByInstrumentAndCandleTimeBetweenOrderByCandleTimeAsc(
+            Instrument instrument,
+            OffsetDateTime from,
+            OffsetDateTime to
+    );
+
+    List<MarketPrice>
+    findByInstrumentAndCandleTimeBetweenOrderByCandleTimeAsc(
+            Instrument instrument,
+            OffsetDateTime from,
+            OffsetDateTime to,
+            Pageable pageable
+    );
+
+    // Timeframe-specific date-range queries use the canonical provider.
+    @Query("""
+        SELECT mp
+        FROM MarketPrice mp
+        WHERE mp.instrument = :instrument
+          AND mp.timeframe = :timeframe
+          AND mp.candleTime BETWEEN :from AND :to
+          AND (
+                (:timeframe IN ('15M', '1H')
+                    AND mp.dataSource.providerKey = 'siftingio')
+                OR
+                (:timeframe IN ('4H', '1D')
+                    AND mp.dataSource.providerKey = 'forexpulse_derived')
+          )
+        ORDER BY mp.candleTime ASC
+        """)
+    List<MarketPrice>
+    findByInstrumentAndTimeframeAndCandleTimeBetweenOrderByCandleTimeAsc(
+            @Param("instrument") Instrument instrument,
+            @Param("timeframe") String timeframe,
+            @Param("from") OffsetDateTime from,
+            @Param("to") OffsetDateTime to
+    );
+
+    // Completed candles from the canonical provider only.
     @Query("""
         SELECT mp
         FROM MarketPrice mp
         WHERE mp.instrument = :instrument
           AND mp.timeframe = :timeframe
           AND mp.candleTime <= :completedBefore
+          AND (
+                (:timeframe IN ('15M', '1H')
+                    AND mp.dataSource.providerKey = 'siftingio')
+                OR
+                (:timeframe IN ('4H', '1D')
+                    AND mp.dataSource.providerKey = 'forexpulse_derived')
+          )
         ORDER BY mp.candleTime DESC
         """)
     List<MarketPrice> findCompletedCandles(

@@ -6,253 +6,157 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 @Service
 @Transactional(readOnly = true)
 public class FakeoutDetectionService {
 
-    private static final int RECENT_CANDLE_WINDOW = 3;
+    private static final int EQUAL_LEVEL_TOLERANCE_BPS = 10;
+    private static final BigDecimal BASIS_POINTS = BigDecimal.valueOf(10_000);
 
-    private final LiquidityAnalysisService liquidityAnalysisService;
+    private static final Set<String> CONFIRMED_HIGH_CLASSIFICATIONS =
+            Set.of("CONFIRMED", "FIRST_HIGH", "HH", "LH", "EQUAL_HIGH");
+
+    private static final Set<String> CONFIRMED_LOW_CLASSIFICATIONS =
+            Set.of("CONFIRMED", "FIRST_LOW", "HL", "LL", "EQUAL_LOW");
+
     private final MarketTrendService marketTrendService;
 
-    public FakeoutDetectionService(
-            LiquidityAnalysisService liquidityAnalysisService,
-            MarketTrendService marketTrendService) {
-
-        this.liquidityAnalysisService = liquidityAnalysisService;
+    public FakeoutDetectionService(MarketTrendService marketTrendService) {
         this.marketTrendService = marketTrendService;
     }
 
     public FakeoutResult analyze(String symbol, String timeframe) {
 
-        if (symbol == null || symbol.isBlank()) {
+        if (symbol == null || symbol.isBlank()
+                || timeframe == null || timeframe.isBlank()) {
             throw new IllegalArgumentException(
-                    "Instrument symbol is required."
-            );
-        }
-
-        if (timeframe == null || timeframe.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Timeframe is required."
-            );
+                    "Symbol and timeframe are required.");
         }
 
         MarketTrendService.MarketAnalysisContext context =
                 marketTrendService.analyzeContext(
                         symbol.trim().toUpperCase(Locale.ROOT),
-                        timeframe.trim().toUpperCase(Locale.ROOT)
-                );
+                        timeframe.trim().toUpperCase(Locale.ROOT));
 
         return analyze(context);
     }
 
-    /**
-     * Compatibility method.
-     * Calculates liquidity when no shared result is supplied.
-     */
     public FakeoutResult analyze(
             MarketTrendService.MarketAnalysisContext context) {
 
         validateContext(context);
 
-        LiquidityAnalysisService.LiquidityResult liquidity =
-                liquidityAnalysisService.analyze(context);
+        String symbol = context.trend().symbol();
+        String timeframe = context.trend().timeframe();
 
-        return analyze(context, liquidity);
-    }
+        List<MarketPrice> candles = chronologicalCandles(context);
 
-    /**
-     * Reuses liquidity calculated by the forecasting engine.
-     * Fakeout detection does not independently calculate liquidity.
-     */
-    public FakeoutResult analyze(
-            MarketTrendService.MarketAnalysisContext context,
-            LiquidityAnalysisService.LiquidityResult liquidity) {
+        List<ReferenceLevel> levels =
+                referenceLevels(context.allSwingPoints());
 
-        validateContext(context);
-
-        MarketTrendService.TrendResult trend = context.trend();
-
-        String symbol = trend.symbol();
-        String timeframe = trend.timeframe();
-
-        if (liquidity == null) {
-            return result(
+        if (candles.isEmpty() || levels.isEmpty()) {
+            return neutral(
                     symbol,
                     timeframe,
-                    false,
-                    "NEUTRAL",
-                    "LIQUIDITY_ANALYSIS_UNAVAILABLE",
-                    null
-            );
+                    "NO_VALID_CONFIRMED_SWING_LEVELS_OR_CANDLES");
         }
 
-        LiquidityAnalysisService.SweepResult sweep =
-                liquidity.latestSweep();
+        List<FakeoutCandidate> validCandidates = new ArrayList<>();
 
-        if (sweep == null
-                || sweep.direction() == null
-                || sweep.direction()
-                == LiquidityAnalysisService.SweepDirection.NONE) {
+        for (ReferenceLevel level : levels) {
 
-            return result(
+            for (int i = 0; i < candles.size(); i++) {
+
+                MarketPrice candle = candles.get(i);
+
+                if (!candle.getCandleTime().isAfter(level.formedAt())) {
+                    continue;
+                }
+
+                boolean swept;
+                boolean reclaimed;
+
+                if ("HIGH".equals(level.side())) {
+
+                    swept = candle.getHigh().compareTo(level.price()) > 0;
+
+                    reclaimed = candle.getClose()
+                            .compareTo(level.price()) < 0;
+
+                } else {
+
+                    swept = candle.getLow().compareTo(level.price()) < 0;
+
+                    reclaimed = candle.getClose()
+                            .compareTo(level.price()) > 0;
+                }
+
+                if (!swept || !reclaimed) {
+                    continue;
+                }
+
+                if (isInvalidated(level, candles, i)) {
+                    continue;
+                }
+
+                String direction = "HIGH".equals(level.side())
+                        ? "BEARISH"
+                        : "BULLISH";
+
+                validCandidates.add(new FakeoutCandidate(
+                        direction,
+                        level.price(),
+                        candle.getCandleTime(),
+                        level.side()));
+            }
+        }
+
+        if (validCandidates.isEmpty()) {
+            return neutral(
                     symbol,
                     timeframe,
-                    false,
-                    "NEUTRAL",
-                    "NO_RECENT_LIQUIDITY_SWEEP",
-                    null
-            );
+                    "NO_VALID_SWEEP_RECLAIM_PATTERN");
         }
 
-        if (sweep.sweptLevel() == null
-                || sweep.candleTime() == null) {
+        OffsetDateTime latestConfirmationTime =
+                validCandidates.stream()
+                        .map(FakeoutCandidate::confirmationTime)
+                        .max(OffsetDateTime::compareTo)
+                        .orElseThrow();
 
-            return result(
+        List<FakeoutCandidate> latestCandidates =
+                validCandidates.stream()
+                        .filter(candidate ->
+                                candidate.confirmationTime()
+                                        .equals(latestConfirmationTime))
+                        .toList();
+
+        boolean bullish = latestCandidates.stream()
+                .anyMatch(candidate ->
+                        "BULLISH".equals(candidate.direction()));
+
+        boolean bearish = latestCandidates.stream()
+                .anyMatch(candidate ->
+                        "BEARISH".equals(candidate.direction()));
+
+        if (bullish && bearish) {
+            return neutral(
                     symbol,
                     timeframe,
-                    false,
-                    "NEUTRAL",
-                    "LIQUIDITY_SWEEP_MISSING_REFERENCE_DATA",
-                    null
-            );
+                    "AMBIGUOUS_OPPOSING_FAKEOUTS");
         }
 
-        String direction = sweep.direction().name();
+        FakeoutCandidate latest = latestCandidates.get(0);
 
-        boolean bullish = "BULLISH".equals(direction);
-        boolean bearish = "BEARISH".equals(direction);
-
-        if (!bullish && !bearish) {
-            return result(
-                    symbol,
-                    timeframe,
-                    false,
-                    "NEUTRAL",
-                    "UNSUPPORTED_LIQUIDITY_SWEEP_DIRECTION",
-                    sweep.sweptLevel()
-            );
-        }
-
-        List<MarketPrice> candles =
-                getChronologicalCandles(context);
-
-        if (candles.size() < RECENT_CANDLE_WINDOW) {
-            return result(
-                    symbol,
-                    timeframe,
-                    false,
-                    "NEUTRAL",
-                    "INSUFFICIENT_CANDLE_DATA",
-                    sweep.sweptLevel()
-            );
-        }
-
-        // Only the latest three valid candles can produce a fresh fakeout.
-        List<MarketPrice> recentCandles =
-                getRecentCandles(candles);
-
-        MarketPrice sweepCandle = recentCandles.stream()
-                .filter(candle ->
-                        candle.getCandleTime().isEqual(
-                                sweep.candleTime()
-                        )
-                )
-                .findFirst()
-                .orElse(null);
-
-        if (sweepCandle == null) {
-            return result(
-                    symbol,
-                    timeframe,
-                    false,
-                    direction,
-                    "LIQUIDITY_SWEEP_NOT_WITHIN_LAST_3_CANDLES",
-                    sweep.sweptLevel()
-            );
-        }
-
-        BigDecimal level = sweep.sweptLevel();
-
-        /*
-         * A genuine bullish fakeout must:
-         * 1. Trade below the sell-side liquidity level.
-         * 2. Close back above that level.
-         *
-         * A genuine bearish fakeout must:
-         * 1. Trade above the buy-side liquidity level.
-         * 2. Close back below that level.
-         */
-        boolean sweptBeyondLevel = bullish
-                ? sweepCandle.getLow().compareTo(level) < 0
-                : sweepCandle.getHigh().compareTo(level) > 0;
-
-        if (!sweptBeyondLevel) {
-            return result(
-                    symbol,
-                    timeframe,
-                    false,
-                    direction,
-                    "LIQUIDITY_LEVEL_NOT_GENUINELY_SWEPT",
-                    level
-            );
-        }
-
-        boolean reclaimedLevel = bullish
-                ? sweepCandle.getClose().compareTo(level) > 0
-                : sweepCandle.getClose().compareTo(level) < 0;
-
-        if (!reclaimedLevel) {
-            return result(
-                    symbol,
-                    timeframe,
-                    false,
-                    direction,
-                    "SWEEP_DETECTED_BUT_CANDLE_DID_NOT_CLOSE_BACK_INSIDE_LEVEL",
-                    level
-            );
-        }
-
-        /*
-         * Only subsequent candles within the recent window
-         * can invalidate the current fakeout.
-         */
-        boolean reclaimInvalidated = recentCandles.stream()
-                .filter(candle ->
-                        candle.getCandleTime().isAfter(
-                                sweep.candleTime()
-                        )
-                )
-                .anyMatch(candle ->
-                        bullish
-                                ? candle.getClose().compareTo(level) <= 0
-                                : candle.getClose().compareTo(level) >= 0
-                );
-
-        if (reclaimInvalidated) {
-            return result(
-                    symbol,
-                    timeframe,
-                    false,
-                    direction,
-                    "FAKEOUT_RECLAIM_INVALIDATED_BY_LATER_CANDLE_CLOSE",
-                    level
-            );
-        }
-
-        /*
-         * Fakeout is supporting price-action evidence.
-         * It does not independently produce a BUY or SELL signal.
-         * Market Structure and the Forecast Decision Engine
-         * remain responsible for the final directional decision.
-         */
-        String reason = bullish
+        String reason = "BULLISH".equals(latest.direction())
                 ? "BULLISH_FAKEOUT_CONFIRMED_AFTER_SELL_SIDE_SWEEP_AND_RECLAIM"
                 : "BEARISH_FAKEOUT_CONFIRMED_AFTER_BUY_SIDE_SWEEP_AND_RECLAIM";
 
@@ -260,26 +164,212 @@ public class FakeoutDetectionService {
                 symbol,
                 timeframe,
                 true,
-                direction,
+                latest.direction(),
                 reason,
-                level
-        );
+                latest.level(),
+                latest.confirmationTime());
     }
 
-    private List<MarketPrice> getRecentCandles(
-            List<MarketPrice> chronologicalCandles) {
+    private boolean isInvalidated(
+            ReferenceLevel level,
+            List<MarketPrice> candles,
+            int confirmationIndex) {
 
-        int startIndex = Math.max(
-                0,
-                chronologicalCandles.size() - RECENT_CANDLE_WINDOW
-        );
+        for (int i = confirmationIndex + 1; i < candles.size(); i++) {
 
-        return new ArrayList<>(
-                chronologicalCandles.subList(
-                        startIndex,
-                        chronologicalCandles.size()
-                )
-        );
+            BigDecimal close = candles.get(i).getClose();
+
+            if ("HIGH".equals(level.side())) {
+
+                if (close.compareTo(level.price()) >= 0) {
+                    return true;
+                }
+
+            } else {
+
+                if (close.compareTo(level.price()) <= 0) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private List<ReferenceLevel> referenceLevels(
+            List<MarketTrendService.SwingPoint> swingPoints) {
+
+        if (swingPoints == null || swingPoints.isEmpty()) {
+            return List.of();
+        }
+
+        List<ReferenceLevel> result = new ArrayList<>();
+
+        for (MarketTrendService.SwingPoint point : swingPoints) {
+
+            if (point == null
+                    || point.price() == null
+                    || point.candleTime() == null
+                    || point.type() == null
+                    || point.classification() == null
+                    || point.price().compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+
+            String side = point.type().trim().toUpperCase(Locale.ROOT);
+
+            String classification = point.classification()
+                    .trim()
+                    .toUpperCase(Locale.ROOT);
+
+            if ("HIGH".equals(side)
+                    && CONFIRMED_HIGH_CLASSIFICATIONS.contains(classification)) {
+
+                result.add(new ReferenceLevel(
+                        "HIGH",
+                        point.price(),
+                        point.candleTime()));
+
+            } else if ("LOW".equals(side)
+                    && CONFIRMED_LOW_CLASSIFICATIONS.contains(classification)) {
+
+                result.add(new ReferenceLevel(
+                        "LOW",
+                        point.price(),
+                        point.candleTime()));
+            }
+        }
+
+        if (result.isEmpty()) {
+            return List.of();
+        }
+
+        addEqualLevelPools(result);
+
+        return result;
+    }
+
+    private void addEqualLevelPools(
+            List<ReferenceLevel> references) {
+
+        for (String side : List.of("HIGH", "LOW")) {
+
+            List<ReferenceLevel> typedLevels =
+                    references.stream()
+                            .filter(level -> side.equals(level.side()))
+                            .sorted(Comparator.comparing(
+                                    ReferenceLevel::price))
+                            .toList();
+
+            int index = 0;
+
+            while (index < typedLevels.size()) {
+
+                ReferenceLevel anchor = typedLevels.get(index);
+
+                List<ReferenceLevel> group = new ArrayList<>();
+                group.add(anchor);
+
+                int next = index + 1;
+
+                while (next < typedLevels.size()) {
+
+                    ReferenceLevel candidate = typedLevels.get(next);
+
+                    if (!isEqual(anchor.price(), candidate.price())) {
+                        break;
+                    }
+
+                    group.add(candidate);
+                    next++;
+                }
+
+                if (group.size() >= 2) {
+
+                    BigDecimal total = BigDecimal.ZERO;
+                    OffsetDateTime formedAt = null;
+
+                    for (ReferenceLevel level : group) {
+
+                        total = total.add(level.price());
+
+                        if (formedAt == null
+                                || level.formedAt().isAfter(formedAt)) {
+                            formedAt = level.formedAt();
+                        }
+                    }
+
+                    BigDecimal average = total.divide(
+                            BigDecimal.valueOf(group.size()),
+                            8,
+                            RoundingMode.HALF_UP);
+
+                    references.add(new ReferenceLevel(
+                            side,
+                            average,
+                            formedAt));
+                }
+
+                index = next;
+            }
+        }
+    }
+
+    private boolean isEqual(
+            BigDecimal first,
+            BigDecimal second) {
+
+        BigDecimal reference =
+                first.abs().max(second.abs());
+
+        if (reference.compareTo(BigDecimal.ZERO) == 0) {
+            return first.compareTo(second) == 0;
+        }
+
+        BigDecimal tolerance = reference
+                .multiply(BigDecimal.valueOf(
+                        EQUAL_LEVEL_TOLERANCE_BPS))
+                .divide(
+                        BASIS_POINTS,
+                        8,
+                        RoundingMode.HALF_UP);
+
+        return first.subtract(second)
+                .abs()
+                .compareTo(tolerance) <= 0;
+    }
+
+    private List<MarketPrice> chronologicalCandles(
+            MarketTrendService.MarketAnalysisContext context) {
+
+        if (context.candlesNewestFirst() == null) {
+            return List.of();
+        }
+
+        List<MarketPrice> candles =
+                new ArrayList<>(context.candlesNewestFirst());
+
+        candles.removeIf(candle -> !validOhlc(candle));
+
+        candles.sort(Comparator.comparing(
+                MarketPrice::getCandleTime));
+
+        return candles;
+    }
+
+    private boolean validOhlc(MarketPrice candle) {
+
+        return candle != null
+                && candle.getCandleTime() != null
+                && candle.getOpen() != null
+                && candle.getHigh() != null
+                && candle.getLow() != null
+                && candle.getClose() != null
+                && candle.getHigh().compareTo(candle.getLow()) >= 0
+                && candle.getHigh().compareTo(candle.getOpen()) >= 0
+                && candle.getHigh().compareTo(candle.getClose()) >= 0
+                && candle.getLow().compareTo(candle.getOpen()) <= 0
+                && candle.getLow().compareTo(candle.getClose()) <= 0;
     }
 
     private void validateContext(
@@ -287,54 +377,23 @@ public class FakeoutDetectionService {
 
         if (context == null || context.trend() == null) {
             throw new IllegalArgumentException(
-                    "Market analysis context and trend are required."
-            );
+                    "Market analysis context and trend are required.");
         }
     }
 
-    private List<MarketPrice> getChronologicalCandles(
-            MarketTrendService.MarketAnalysisContext context) {
+    private FakeoutResult neutral(
+            String symbol,
+            String timeframe,
+            String reason) {
 
-        if (context.candlesNewestFirst() == null
-                || context.candlesNewestFirst().isEmpty()) {
-            return List.of();
-        }
-
-        List<MarketPrice> candles =
-                new ArrayList<>(context.candlesNewestFirst());
-
-        candles.removeIf(candle ->
-                !hasValidOhlc(candle)
-        );
-
-        candles.sort(
-                Comparator.comparing(MarketPrice::getCandleTime)
-        );
-
-        return candles;
-    }
-
-    private boolean hasValidOhlc(MarketPrice candle) {
-
-        if (candle == null
-                || candle.getCandleTime() == null
-                || candle.getOpen() == null
-                || candle.getHigh() == null
-                || candle.getLow() == null
-                || candle.getClose() == null) {
-            return false;
-        }
-
-        BigDecimal open = candle.getOpen();
-        BigDecimal high = candle.getHigh();
-        BigDecimal low = candle.getLow();
-        BigDecimal close = candle.getClose();
-
-        return high.compareTo(low) >= 0
-                && high.compareTo(open) >= 0
-                && high.compareTo(close) >= 0
-                && low.compareTo(open) <= 0
-                && low.compareTo(close) <= 0;
+        return result(
+                symbol,
+                timeframe,
+                false,
+                "NEUTRAL",
+                reason,
+                null,
+                null);
     }
 
     private FakeoutResult result(
@@ -343,7 +402,8 @@ public class FakeoutDetectionService {
             boolean detected,
             String direction,
             String reason,
-            BigDecimal liquidityLevel) {
+            BigDecimal level,
+            OffsetDateTime confirmationTime) {
 
         return new FakeoutResult(
                 symbol,
@@ -351,9 +411,25 @@ public class FakeoutDetectionService {
                 detected,
                 direction,
                 reason,
-                liquidityLevel,
-                OffsetDateTime.now()
-        );
+                level,
+                confirmationTime,
+                OffsetDateTime.now(),
+                detected
+                        ? new BigDecimal("50.00")
+                        : BigDecimal.ZERO);
+    }
+
+    private record ReferenceLevel(
+            String side,
+            BigDecimal price,
+            OffsetDateTime formedAt) {
+    }
+
+    private record FakeoutCandidate(
+            String direction,
+            BigDecimal level,
+            OffsetDateTime confirmationTime,
+            String side) {
     }
 
     public record FakeoutResult(
@@ -363,6 +439,53 @@ public class FakeoutDetectionService {
             String direction,
             String reason,
             BigDecimal liquidityLevel,
-            OffsetDateTime analyzedAt
-    ) {}
+            OffsetDateTime confirmationTime,
+            OffsetDateTime analyzedAt,
+            BigDecimal confidenceScore) {
+
+        public FakeoutResult(
+                String symbol,
+                String timeframe,
+                boolean detected,
+                String direction,
+                String reason,
+                BigDecimal liquidityLevel,
+                OffsetDateTime analyzedAt) {
+
+            this(
+                    symbol,
+                    timeframe,
+                    detected,
+                    direction,
+                    reason,
+                    liquidityLevel,
+                    null,
+                    analyzedAt,
+                    detected
+                            ? new BigDecimal("50.00")
+                            : BigDecimal.ZERO);
+        }
+
+        public FakeoutResult(
+                String symbol,
+                String timeframe,
+                boolean detected,
+                String direction,
+                String reason,
+                BigDecimal liquidityLevel,
+                OffsetDateTime analyzedAt,
+                BigDecimal confidenceScore) {
+
+            this(
+                    symbol,
+                    timeframe,
+                    detected,
+                    direction,
+                    reason,
+                    liquidityLevel,
+                    null,
+                    analyzedAt,
+                    confidenceScore);
+        }
+    }
 }

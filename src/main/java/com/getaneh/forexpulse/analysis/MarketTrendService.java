@@ -4,6 +4,7 @@ package com.getaneh.forexpulse.analysis;
 import com.getaneh.forexpulse.entity.Instrument;
 import com.getaneh.forexpulse.entity.MarketPrice;
 import com.getaneh.forexpulse.exception.ResourceNotFoundException;
+import com.getaneh.forexpulse.marketdata.MarketSessionService;
 import com.getaneh.forexpulse.repository.InstrumentRepository;
 import com.getaneh.forexpulse.repository.MarketPriceRepository;
 
@@ -13,7 +14,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
@@ -54,13 +54,16 @@ public class MarketTrendService {
 
     private final InstrumentRepository instrumentRepository;
     private final MarketPriceRepository marketPriceRepository;
+    private final MarketSessionService marketSessionService;
 
     public MarketTrendService(
             InstrumentRepository instrumentRepository,
-            MarketPriceRepository marketPriceRepository) {
+            MarketPriceRepository marketPriceRepository,
+            MarketSessionService marketSessionService) {
 
         this.instrumentRepository = instrumentRepository;
         this.marketPriceRepository = marketPriceRepository;
+        this.marketSessionService = marketSessionService;
     }
 
     public TrendResult analyze(String symbol, String timeframe) {
@@ -102,6 +105,9 @@ public class MarketTrendService {
         /*
          * Normalize candle ordering explicitly.
          * All internal analysis uses newest-first candles.
+         *
+         * Only valid OHLC candles belonging to an actual
+         * market session are retained.
          */
         List<MarketPrice> candles = new ArrayList<>(
                 retrievedCandles
@@ -109,7 +115,10 @@ public class MarketTrendService {
 
         candles.removeIf(candle ->
                 !hasValidOhlc(candle)
-                        || !isForecastingDay(candle.getCandleTime())
+                        || !isValidMarketSessionCandle(
+                                candle,
+                                normalizedTimeframe
+                        )
         );
 
         candles.sort(
@@ -119,8 +128,8 @@ public class MarketTrendService {
 
         if (candles.size() < (SWING_LOOKBACK * 2) + 1) {
             throw new IllegalArgumentException(
-                    "At least 5 valid completed weekday candles are "
-                            + "required for swing detection. Available: "
+                    "At least 5 valid completed market-session candles "
+                            + "are required for swing detection. Available: "
                             + candles.size()
             );
         }
@@ -257,6 +266,91 @@ public class MarketTrendService {
                 && high.compareTo(close) >= 0
                 && low.compareTo(open) <= 0
                 && low.compareTo(close) <= 0;
+    }
+
+    /**
+     * Validates candle timestamps against the actual Forex
+     * market calendar.
+     *
+     * Intraday candles:
+     * The candle opening timestamp must be inside an open session.
+     *
+     * Daily candles:
+     * A daily candle represents the session beginning at 17:00
+     * New York time and ending at the next 17:00 boundary.
+     *
+     * A Sunday daily candle is valid if its session contains
+     * actual open market time after the Sunday reopening.
+     *
+     * Uses MarketSessionService as the source of truth for:
+     * - Weekends
+     * - Sunday reopening
+     * - Friday closing
+     * - Daily market breaks
+     * - Configured holidays
+     */
+    private boolean isValidMarketSessionCandle(
+            MarketPrice candle,
+            String timeframe) {
+
+        if (candle == null || candle.getCandleTime() == null) {
+            return false;
+        }
+
+        Instant candleInstant =
+                candle.getCandleTime().toInstant();
+
+        /*
+         * Intraday candles must start while the market is open.
+         */
+        if (!"1D".equals(timeframe)) {
+            return marketSessionService.isMarketOpenAt(
+                    candleInstant
+            );
+        }
+
+        /*
+         * Daily candle session:
+         * 17:00 New York time -> next day 17:00 New York time.
+         *
+         * Using ZonedDateTime preserves daylight-saving changes.
+         */
+        ZonedDateTime candleTime =
+                candle.getCandleTime()
+                        .atZoneSameInstant(MARKET_ZONE);
+
+        ZonedDateTime sessionStart =
+                candleTime.toLocalDate()
+                        .atTime(DAILY_SESSION_START)
+                        .atZone(MARKET_ZONE);
+
+        ZonedDateTime sessionEnd =
+                sessionStart.toLocalDate()
+                        .plusDays(1)
+                        .atTime(DAILY_SESSION_START)
+                        .atZone(MARKET_ZONE);
+
+        /*
+         * A daily candle is valid if its session contains
+         * at least one open market interval.
+         *
+         * Checking at 15-minute intervals respects the
+         * Forex market's daily break and weekly closures.
+         */
+        ZonedDateTime checkTime =
+                sessionStart.plusMinutes(15);
+
+        while (checkTime.isBefore(sessionEnd)) {
+
+            if (marketSessionService.isMarketOpenAt(
+                    checkTime.toInstant())) {
+                return true;
+            }
+
+            checkTime = checkTime.plusMinutes(15);
+        }
+
+        return false;
     }
 
     /**
@@ -710,6 +804,8 @@ public class MarketTrendService {
 
     /**
      * Determines the latest completed candle boundary.
+     *
+     * Existing timeframe boundary logic is preserved.
      */
     private OffsetDateTime calculateCompletedBefore(String timeframe) {
 
@@ -754,24 +850,13 @@ public class MarketTrendService {
                         intervalSeconds
                 ) * intervalSeconds;
 
+        long latestCompletedCandleStart =
+                completedBoundaryEpoch - intervalSeconds;
+
         return OffsetDateTime.ofInstant(
-                Instant.ofEpochSecond(completedBoundaryEpoch),
+                Instant.ofEpochSecond(latestCompletedCandleStart),
                 ZoneOffset.UTC
         );
-    }
-
-    private boolean isForecastingDay(OffsetDateTime candleTime) {
-
-        if (candleTime == null) {
-            return false;
-        }
-
-        DayOfWeek day = candleTime
-                .atZoneSameInstant(MARKET_ZONE)
-                .getDayOfWeek();
-
-        return day != DayOfWeek.SATURDAY
-                && day != DayOfWeek.SUNDAY;
     }
 
     private record SwingCandidate(
@@ -827,10 +912,33 @@ public class MarketTrendService {
             OffsetDateTime analyzedAt
     ) {
 
-        public TrendResult(String string, String string2, String string3, String string4, String string5,
-                BigDecimal bigDecimal, BigDecimal bigDecimal2, List<SwingPoint> of, BigDecimal bigDecimal3,
-                OffsetDateTime plusMinutes, int size) {
-            this(string, string2, string3, string4, string5, null, null, of, bigDecimal3,
-                    plusMinutes, size, OffsetDateTime.now());
-        }}
+        public TrendResult(
+                String string,
+                String string2,
+                String string3,
+                String string4,
+                String string5,
+                BigDecimal bigDecimal,
+                BigDecimal bigDecimal2,
+                List<SwingPoint> of,
+                BigDecimal bigDecimal3,
+                OffsetDateTime plusMinutes,
+                int size) {
+
+            this(
+                    string,
+                    string2,
+                    string3,
+                    string4,
+                    string5,
+                    null,
+                    null,
+                    of,
+                    bigDecimal3,
+                    plusMinutes,
+                    size,
+                    OffsetDateTime.now()
+            );
+        }
+    }
 }

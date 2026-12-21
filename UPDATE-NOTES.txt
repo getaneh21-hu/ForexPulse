@@ -1,0 +1,27 @@
+ForexPulse detector / confidence coordinated update
+
+Included production replacements:
+- src/main/java/com/getaneh/forexpulse/analysis/FlipDetectionService.java
+- src/main/java/com/getaneh/forexpulse/analysis/ShiftDetectionService.java
+- src/main/java/com/getaneh/forexpulse/analysis/FakeoutDetectionService.java
+- src/main/java/com/getaneh/forexpulse/analysis/ForexPulseForecastingEngine.java
+
+Included test replacements/updates:
+- src/test/java/com/getaneh/forexpulse/analysis/FlipDetectionServiceTest.java
+- src/test/java/com/getaneh/forexpulse/analysis/ShiftDetectionServiceTest.java
+- src/test/java/com/getaneh/forexpulse/analysis/FakeoutDetectionServiceTest.java
+- src/test/java/com/getaneh/forexpulse/analysis/ForexPulseForecastingEngineTest.java
+
+Behavior:
+- Each detector carries its own confidenceScore. Confirmed detections currently start at 50.00.
+- No detector currently emits 70/80/89 until detector-specific stronger confirmation rules are explicitly defined and validated.
+- ForecastingEngine selects the maximum independent detector score for agreeing directions; it never adds or averages scores.
+- Opposing valid detector directions produce MIXED / 0.00.
+- Structural Shift consumes support/resistance and candle history; it does not consume LiquidityAnalysisService results.
+- Fakeout derives sweep/reclaim directly from candle history and confirmed swing references; it has no LiquidityAnalysisService dependency.
+- Flip no longer uses a fixed last-three-candle window. Its role-reversal evidence must lie within the available candle history, the latest close must hold the flipped level, and any later close through the level invalidates it.
+- Shift and Fakeout retain their own confirmation candle timestamps and invalidate evidence when later closes cross back through their reference levels.
+- Combined timeframe behavior remains unchanged: same direction and minimum paired confidence 70.00 are required for BUY/SELL; otherwise WAIT.
+
+Validation note:
+The archive was inspected and the modified Java files passed basic delimiter-balance checks. Maven is not installed in the execution environment, and the uploaded ZIP did not include mvnw/mvnw.cmd, so the full Maven test suite has NOT been run here. Run the project's Maven wrapper after applying these files.

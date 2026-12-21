@@ -76,6 +76,8 @@ class FlipDetectionServiceTest {
         );
         assertEquals(bd("2705"), result.latestClose());
         assertEquals(resistance, result.brokenLevel());
+        assertEquals(now, result.confirmationTime());
+        assertEquals(new BigDecimal("50.00"), result.confidenceScore());
     }
 
     @Test
@@ -139,6 +141,27 @@ class FlipDetectionServiceTest {
     }
 
     @Test
+    void shouldInvalidateFlipWhenAnyLaterCandleClosesBackThroughLevel() {
+        when(trend.latestClose()).thenReturn(bd("2695"));
+        when(context.candlesNewestFirst()).thenReturn(List.of(
+                candle(now, "2700", "2705", "2690", "2695"),
+                candle(now.minusMinutes(15), "2701", "2708", "2699", "2705"),
+                candle(now.minusMinutes(30), "2690", "2702", "2688", "2701"),
+                candle(now.minusMinutes(45), "2688", "2698", "2685", "2690")
+        ));
+        var resistance = level(SupportResistanceService.LevelType.RESISTANCE,
+                "2698", "2702", "2700");
+        var reversal = reversal(
+                SupportResistanceService.RoleReversalDirection.RESISTANCE_TO_SUPPORT,
+                resistance, now.minusMinutes(15));
+
+        var result = flipDetectionService.analyze(context, emptyLevels(), reversalResult(reversal));
+
+        assertFalse(result.detected());
+        assertEquals("ROLE_REVERSAL_INVALIDATED_BY_LATER_CLOSE_THROUGH_FLIPPED_LEVEL", result.reason());
+    }
+
+    @Test
     void shouldReturnNeutralWhenNoConfirmedReversalExists() {
 
         when(trend.latestClose()).thenReturn(bd("2705"));
@@ -155,7 +178,7 @@ class FlipDetectionServiceTest {
         assertFalse(result.detected());
         assertEquals("NEUTRAL", result.direction());
         assertEquals(
-                "NO_FRESH_ROLE_REVERSAL_WITHIN_LAST_3_CANDLES",
+                "NO_VALID_ROLE_REVERSAL_IN_AVAILABLE_CANDLE_HISTORY",
                 result.reason()
         );
     }
@@ -230,7 +253,7 @@ class FlipDetectionServiceTest {
         assertFalse(result.detected());
         assertEquals("NEUTRAL", result.direction());
         assertEquals(
-                "NO_FRESH_ROLE_REVERSAL_WITHIN_LAST_3_CANDLES",
+                "NO_VALID_ROLE_REVERSAL_IN_AVAILABLE_CANDLE_HISTORY",
                 result.reason()
         );
     }

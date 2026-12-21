@@ -7,6 +7,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -14,8 +15,6 @@ import java.util.Locale;
 @Service
 @Transactional(readOnly = true)
 public class FlipDetectionService {
-
-    private static final int RECENT_CANDLE_WINDOW = 3;
 
     private final MarketTrendService marketTrendService;
     private final SupportResistanceService supportResistanceService;
@@ -33,15 +32,13 @@ public class FlipDetectionService {
         if (symbol == null || symbol.isBlank()
                 || timeframe == null || timeframe.isBlank()) {
             throw new IllegalArgumentException(
-                    "Symbol and timeframe are required."
-            );
+                    "Symbol and timeframe are required.");
         }
 
         MarketTrendService.MarketAnalysisContext context =
                 marketTrendService.analyzeContext(
                         symbol.trim().toUpperCase(Locale.ROOT),
-                        timeframe.trim().toUpperCase(Locale.ROOT)
-                );
+                        timeframe.trim().toUpperCase(Locale.ROOT));
 
         return analyze(context);
     }
@@ -58,8 +55,7 @@ public class FlipDetectionService {
                 levels == null
                         ? null
                         : supportResistanceService.analyzeRoleReversals(
-                                context, levels
-                        );
+                                context, levels);
 
         return analyze(context, levels, reversals);
     }
@@ -78,63 +74,109 @@ public class FlipDetectionService {
         BigDecimal latestClose = trend.latestClose();
 
         if (latestClose == null) {
-            return result(symbol, timeframe, false, "NEUTRAL",
+            return result(
+                    symbol, timeframe, false, "NEUTRAL",
                     "LATEST_CLOSE_UNAVAILABLE", null, null);
         }
 
         if (levels == null) {
-            return result(symbol, timeframe, false, "NEUTRAL",
+            return result(
+                    symbol, timeframe, false, "NEUTRAL",
                     "SUPPORT_RESISTANCE_DATA_UNAVAILABLE",
                     null, latestClose);
         }
 
-        RecentCandleWindow window = getRecentCandleWindow(context);
+        List<MarketPrice> candles = chronologicalCandles(context);
 
-        if (window == null) {
-            return result(symbol, timeframe, false, "NEUTRAL",
-                    "INSUFFICIENT_COMPLETED_CANDLES_FOR_FRESH_FLIP",
+        CandleTimeRange candleRange = getCandleTimeRange(candles);
+
+        if (candleRange == null) {
+            return result(
+                    symbol, timeframe, false, "NEUTRAL",
+                    "NO_VALID_CANDLE_HISTORY_FOR_FLIP",
                     null, latestClose);
         }
 
         if (reversals == null
                 || reversals.reversals() == null
                 || reversals.reversals().isEmpty()) {
-            return result(symbol, timeframe, false, "NEUTRAL",
-                    "NO_FRESH_ROLE_REVERSAL_WITHIN_LAST_3_CANDLES",
+            return result(
+                    symbol, timeframe, false, "NEUTRAL",
+                    "NO_VALID_ROLE_REVERSAL_IN_AVAILABLE_CANDLE_HISTORY",
                     null, latestClose);
         }
 
-        SupportResistanceService.RoleReversal reversal =
+        /*
+         * Evaluate every reversal independently.
+         *
+         * A newer invalidated reversal must not prevent an older,
+         * independently valid reversal at another level from being used.
+         */
+        List<SupportResistanceService.RoleReversal> validReversals =
                 reversals.reversals().stream()
                         .filter(this::isValidReversal)
-                        .filter(item -> isFreshReversal(item, window))
+                        .filter(item ->
+                                isValidWithinCandleHistory(item, candleRange))
+                        .filter(item ->
+                                !isInvalidatedAfterConfirmation(
+                                        candles, item))
+                        .filter(item ->
+                                latestCloseHoldsLevel(item, latestClose))
+                        .toList();
+
+        SupportResistanceService.RoleReversal reversal =
+                validReversals.stream()
                         .max(Comparator.comparing(
-                                SupportResistanceService.RoleReversal::confirmationTime
-                        ))
+                                SupportResistanceService.RoleReversal
+                                        ::confirmationTime))
                         .orElse(null);
 
         if (reversal == null) {
-            return result(symbol, timeframe, false, "NEUTRAL",
-                    "NO_FRESH_ROLE_REVERSAL_WITHIN_LAST_3_CANDLES",
+
+            boolean hasHistoricalReversal =
+                    reversals.reversals().stream()
+                            .filter(this::isValidReversal)
+                            .anyMatch(item ->
+                                    isValidWithinCandleHistory(
+                                            item, candleRange));
+
+            if (hasHistoricalReversal) {
+
+                boolean hasUninvalidatedReversal =
+                        reversals.reversals().stream()
+                                .filter(this::isValidReversal)
+                                .filter(item ->
+                                        isValidWithinCandleHistory(
+                                                item, candleRange))
+                                .anyMatch(item ->
+                                        !isInvalidatedAfterConfirmation(
+                                                candles, item));
+
+                if (!hasUninvalidatedReversal) {
+                    return result(
+                            symbol, timeframe, false, "NEUTRAL",
+                            "ROLE_REVERSAL_INVALIDATED_BY_LATER_CLOSE_THROUGH_FLIPPED_LEVEL",
+                            null, latestClose);
+                }
+
+                return result(
+                        symbol, timeframe, false, "NEUTRAL",
+                        "ROLE_REVERSAL_DETECTED_BUT_LATEST_CLOSE_DID_NOT_HOLD_FLIPPED_LEVEL",
+                        null, latestClose);
+            }
+
+            return result(
+                    symbol, timeframe, false, "NEUTRAL",
+                    "NO_VALID_ROLE_REVERSAL_IN_AVAILABLE_CANDLE_HISTORY",
                     null, latestClose);
         }
 
-        String direction = switch (reversal.direction()) {
-            case RESISTANCE_TO_SUPPORT -> "BULLISH";
-            case SUPPORT_TO_RESISTANCE -> "BEARISH";
-        };
-
-        BigDecimal flippedPrice = reversal.level().averagePrice();
-
-        boolean levelHeld = "BULLISH".equals(direction)
-                ? latestClose.compareTo(flippedPrice) > 0
-                : latestClose.compareTo(flippedPrice) < 0;
-
-        if (!levelHeld) {
-            return result(symbol, timeframe, false, "NEUTRAL",
-                    "ROLE_REVERSAL_DETECTED_BUT_LATEST_CLOSE_DID_NOT_HOLD_FLIPPED_LEVEL",
-                    reversal.level(), latestClose);
-        }
+        String direction =
+                reversal.direction()
+                        == SupportResistanceService.RoleReversalDirection
+                        .RESISTANCE_TO_SUPPORT
+                        ? "BULLISH"
+                        : "BEARISH";
 
         return result(
                 symbol,
@@ -143,66 +185,148 @@ public class FlipDetectionService {
                 direction,
                 "ROLE_REVERSAL_CONFIRMED_AND_LATEST_CLOSE_HOLDS_FLIPPED_LEVEL",
                 reversal.level(),
-                latestClose
-        );
+                latestClose,
+                reversal.confirmationTime());
+    }
+
+    private boolean latestCloseHoldsLevel(
+            SupportResistanceService.RoleReversal reversal,
+            BigDecimal latestClose) {
+
+        BigDecimal flippedPrice =
+                reversal.level().averagePrice();
+
+        if (reversal.direction()
+                == SupportResistanceService.RoleReversalDirection
+                .RESISTANCE_TO_SUPPORT) {
+
+            return latestClose.compareTo(flippedPrice) > 0;
+        }
+
+        return latestClose.compareTo(flippedPrice) < 0;
+    }
+
+    private boolean isInvalidatedAfterConfirmation(
+            List<MarketPrice> candles,
+            SupportResistanceService.RoleReversal reversal) {
+
+        BigDecimal flippedPrice =
+                reversal.level().averagePrice();
+
+        for (MarketPrice candle : candles) {
+
+            if (!candle.getCandleTime()
+                    .isAfter(reversal.confirmationTime())) {
+                continue;
+            }
+
+            BigDecimal close = candle.getClose();
+
+            if (reversal.direction()
+                    == SupportResistanceService.RoleReversalDirection
+                    .RESISTANCE_TO_SUPPORT) {
+
+                if (close.compareTo(flippedPrice) <= 0) {
+                    return true;
+                }
+
+            } else {
+
+                if (close.compareTo(flippedPrice) >= 0) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private boolean isValidReversal(
             SupportResistanceService.RoleReversal reversal) {
 
-        return reversal != null
-                && reversal.direction() != null
-                && reversal.level() != null
-                && reversal.level().averagePrice() != null
-                && reversal.breakoutTime() != null
-                && reversal.retestTime() != null
-                && reversal.confirmationTime() != null;
+        if (reversal == null
+                || reversal.direction() == null
+                || reversal.level() == null
+                || reversal.level().averagePrice() == null
+                || reversal.breakoutTime() == null
+                || reversal.retestTime() == null
+                || reversal.confirmationTime() == null
+                || reversal.level().averagePrice().signum() <= 0) {
+            return false;
+        }
+
+        if (reversal.direction()
+                == SupportResistanceService.RoleReversalDirection
+                .RESISTANCE_TO_SUPPORT) {
+
+            return reversal.level().type()
+                    == SupportResistanceService.LevelType.RESISTANCE;
+        }
+
+        return reversal.level().type()
+                == SupportResistanceService.LevelType.SUPPORT;
     }
 
-    private boolean isFreshReversal(
+    private boolean isValidWithinCandleHistory(
             SupportResistanceService.RoleReversal reversal,
-            RecentCandleWindow window) {
+            CandleTimeRange range) {
 
         OffsetDateTime breakout = reversal.breakoutTime();
         OffsetDateTime retest = reversal.retestTime();
         OffsetDateTime confirmation = reversal.confirmationTime();
 
-        return !breakout.isBefore(window.oldestCandleTime())
-                && !retest.isBefore(window.oldestCandleTime())
-                && !confirmation.isBefore(window.oldestCandleTime())
+        return !breakout.isBefore(range.oldest())
+                && !retest.isBefore(range.oldest())
+                && !confirmation.isBefore(range.oldest())
                 && !breakout.isAfter(retest)
                 && !retest.isAfter(confirmation)
-                && !confirmation.isAfter(window.latestCandleTime());
+                && !confirmation.isAfter(range.latest())
+                && breakout.isBefore(retest);
     }
 
-    private RecentCandleWindow getRecentCandleWindow(
+    private List<MarketPrice> chronologicalCandles(
             MarketTrendService.MarketAnalysisContext context) {
 
-        List<MarketPrice> candles = context.candlesNewestFirst();
+        if (context.candlesNewestFirst() == null) {
+            return List.of();
+        }
 
-        if (candles == null) {
+        List<MarketPrice> candles =
+                new ArrayList<>(context.candlesNewestFirst());
+
+        candles.removeIf(candle -> !hasValidOhlc(candle));
+
+        candles.sort(Comparator.comparing(
+                MarketPrice::getCandleTime));
+
+        return candles;
+    }
+
+    private boolean hasValidOhlc(MarketPrice candle) {
+
+        return candle != null
+                && candle.getCandleTime() != null
+                && candle.getOpen() != null
+                && candle.getHigh() != null
+                && candle.getLow() != null
+                && candle.getClose() != null
+                && candle.getHigh().compareTo(candle.getLow()) >= 0
+                && candle.getHigh().compareTo(candle.getOpen()) >= 0
+                && candle.getHigh().compareTo(candle.getClose()) >= 0
+                && candle.getLow().compareTo(candle.getOpen()) <= 0
+                && candle.getLow().compareTo(candle.getClose()) <= 0;
+    }
+
+    private CandleTimeRange getCandleTimeRange(
+            List<MarketPrice> candles) {
+
+        if (candles == null || candles.isEmpty()) {
             return null;
         }
 
-        List<OffsetDateTime> candleTimes = candles.stream()
-                .filter(candle -> candle != null)
-                .map(MarketPrice::getCandleTime)
-                .filter(time -> time != null)
-                .distinct()
-                .sorted(Comparator.reverseOrder())
-                .limit(RECENT_CANDLE_WINDOW)
-                .toList();
-
-        if (candleTimes.size() < RECENT_CANDLE_WINDOW) {
-            return null;
-        }
-
-        OffsetDateTime latest = candleTimes.get(0);
-        OffsetDateTime oldest = candleTimes.get(
-                RECENT_CANDLE_WINDOW - 1
-        );
-
-        return new RecentCandleWindow(oldest, latest);
+        return new CandleTimeRange(
+                candles.get(0).getCandleTime(),
+                candles.get(candles.size() - 1).getCandleTime());
     }
 
     private void validateContext(
@@ -210,8 +334,7 @@ public class FlipDetectionService {
 
         if (context == null || context.trend() == null) {
             throw new IllegalArgumentException(
-                    "Market analysis context and trend are required."
-            );
+                    "Market analysis context and trend are required.");
         }
     }
 
@@ -224,6 +347,21 @@ public class FlipDetectionService {
             SupportResistanceService.PriceLevel brokenLevel,
             BigDecimal latestClose) {
 
+        return result(
+                symbol, timeframe, detected, direction, reason,
+                brokenLevel, latestClose, null);
+    }
+
+    private FlipResult result(
+            String symbol,
+            String timeframe,
+            boolean detected,
+            String direction,
+            String reason,
+            SupportResistanceService.PriceLevel brokenLevel,
+            BigDecimal latestClose,
+            OffsetDateTime confirmationTime) {
+
         return new FlipResult(
                 symbol,
                 timeframe,
@@ -232,14 +370,17 @@ public class FlipDetectionService {
                 reason,
                 brokenLevel,
                 latestClose,
-                OffsetDateTime.now()
-        );
+                confirmationTime,
+                OffsetDateTime.now(),
+                detected
+                        ? new BigDecimal("50.00")
+                        : BigDecimal.ZERO);
     }
 
-    private record RecentCandleWindow(
-            OffsetDateTime oldestCandleTime,
-            OffsetDateTime latestCandleTime
-    ) {}
+    private record CandleTimeRange(
+            OffsetDateTime oldest,
+            OffsetDateTime latest) {
+    }
 
     public record FlipResult(
             String symbol,
@@ -249,6 +390,43 @@ public class FlipDetectionService {
             String reason,
             SupportResistanceService.PriceLevel brokenLevel,
             BigDecimal latestClose,
-            OffsetDateTime analyzedAt
-    ) {}
+            OffsetDateTime confirmationTime,
+            OffsetDateTime analyzedAt,
+            BigDecimal confidenceScore) {
+
+        public FlipResult(
+                String symbol,
+                String timeframe,
+                boolean detected,
+                String direction,
+                String reason,
+                SupportResistanceService.PriceLevel brokenLevel,
+                BigDecimal latestClose,
+                OffsetDateTime analyzedAt) {
+
+            this(
+                    symbol, timeframe, detected, direction, reason,
+                    brokenLevel, latestClose, null, analyzedAt,
+                    detected
+                            ? new BigDecimal("50.00")
+                            : BigDecimal.ZERO);
+        }
+
+        public FlipResult(
+                String symbol,
+                String timeframe,
+                boolean detected,
+                String direction,
+                String reason,
+                SupportResistanceService.PriceLevel brokenLevel,
+                BigDecimal latestClose,
+                OffsetDateTime analyzedAt,
+                BigDecimal confidenceScore) {
+
+            this(
+                    symbol, timeframe, detected, direction, reason,
+                    brokenLevel, latestClose, null, analyzedAt,
+                    confidenceScore);
+        }
+    }
 }

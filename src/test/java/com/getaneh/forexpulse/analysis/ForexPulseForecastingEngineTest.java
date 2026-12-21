@@ -7,25 +7,33 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 class ForexPulseForecastingEngineTest {
 
     private ForexPulseForecastingEngine engine;
     private Method evaluateStrategy2;
+    private Method combine;
 
-    private static final String CONFIRMED_FLIP =
+    private static final String FLIP =
             "ROLE_REVERSAL_CONFIRMED_AND_LATEST_CLOSE_HOLDS_FLIPPED_LEVEL";
 
-    private static final String CONFIRMED_SHIFT =
-            "STRUCTURAL_SHIFT_CONFIRMED_AFTER_OPPOSITE_LIQUIDITY_SWEEP_AND_SWING_BREAK";
+    private static final String SHIFT_UP =
+            "BULLISH_STRUCTURAL_SHIFT_CONFIRMED_BY_RESISTANCE_BREAK";
 
-    private static final String CONFIRMED_FAKEOUT_UP =
+    private static final String SHIFT_DOWN =
+            "BEARISH_STRUCTURAL_SHIFT_CONFIRMED_BY_SUPPORT_BREAK";
+
+    private static final String FAKEOUT_UP =
             "BULLISH_FAKEOUT_CONFIRMED_AFTER_SELL_SIDE_SWEEP_AND_RECLAIM";
 
-    private static final String CONFIRMED_FAKEOUT_DOWN =
+    private static final String FAKEOUT_DOWN =
             "BEARISH_FAKEOUT_CONFIRMED_AFTER_BUY_SIDE_SWEEP_AND_RECLAIM";
 
     @BeforeEach
@@ -50,341 +58,319 @@ class ForexPulseForecastingEngineTest {
                 );
 
         evaluateStrategy2.setAccessible(true);
+
+        combine = ForexPulseForecastingEngine.class.getDeclaredMethod(
+                "combine",
+                String.class,
+                ForexPulseForecastingEngine.TimeframeForecast.class,
+                ForexPulseForecastingEngine.TimeframeForecast.class
+        );
+
+        combine.setAccessible(true);
     }
 
     private ForexPulseForecastingEngine.Strategy2Decision evaluate(
             FlipDetectionService.FlipResult flip,
             ShiftDetectionService.ShiftResult shift,
-            FakeoutDetectionService.FakeoutResult fakeout)
-            throws Exception {
+            FakeoutDetectionService.FakeoutResult fakeout
+    ) throws Exception {
 
         return (ForexPulseForecastingEngine.Strategy2Decision)
-                evaluateStrategy2.invoke(
-                        engine,
-                        flip,
-                        shift,
-                        fakeout
-                );
+                evaluateStrategy2.invoke(engine, flip, shift, fakeout);
     }
 
     private FlipDetectionService.FlipResult flip(
-            boolean detected,
             String direction,
-            String reason) {
+            String reason,
+            String confidence
+    ) {
 
         return new FlipDetectionService.FlipResult(
                 "XAU/USD",
                 "15M",
-                detected,
+                true,
                 direction,
                 reason,
                 null,
                 BigDecimal.ONE,
-                OffsetDateTime.now()
+                OffsetDateTime.now(),
+                new BigDecimal(confidence)
         );
     }
 
     private ShiftDetectionService.ShiftResult shift(
-            boolean detected,
             String direction,
-            String reason) {
+            String reason,
+            String confidence
+    ) {
 
         return new ShiftDetectionService.ShiftResult(
                 "XAU/USD",
                 "15M",
-                detected,
+                true,
                 direction,
                 reason,
                 BigDecimal.ONE,
-                OffsetDateTime.now()
+                OffsetDateTime.now(),
+                new BigDecimal(confidence)
         );
     }
 
     private FakeoutDetectionService.FakeoutResult fakeout(
-            boolean detected,
             String direction,
-            String reason) {
+            String reason,
+            String confidence
+    ) {
 
         return new FakeoutDetectionService.FakeoutResult(
                 "XAU/USD",
                 "15M",
-                detected,
+                true,
                 direction,
                 reason,
                 BigDecimal.ONE,
+                OffsetDateTime.now(),
+                new BigDecimal(confidence)
+        );
+    }
+
+    private ForexPulseForecastingEngine.TimeframeForecast timeframe(
+            String timeframe,
+            String direction,
+            String confidence
+    ) {
+
+        var decision = new ForexPulseForecastingEngine.Strategy2Decision(
+                "CONFIRMED",
+                direction,
+                false,
+                List.of("CONFIRMED_SHIFT"),
+                "TEST",
+                new BigDecimal(confidence)
+        );
+
+        return new ForexPulseForecastingEngine.TimeframeForecast(
+                "XAU/USD",
+                timeframe,
+                direction,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                decision,
                 OffsetDateTime.now()
         );
     }
 
+    private ForexPulseForecastingEngine.ForecastPair combineTimeframes(
+            String strategy,
+            ForexPulseForecastingEngine.TimeframeForecast first,
+            ForexPulseForecastingEngine.TimeframeForecast second
+    ) throws Exception {
+
+        return (ForexPulseForecastingEngine.ForecastPair)
+                combine.invoke(engine, strategy, first, second);
+    }
+
     @Test
-    void noEvidenceShouldReturnWaiting() throws Exception {
+    void noValidDetectorEvidenceProducesZero() throws Exception {
 
         var result = evaluate(null, null, null);
 
         assertEquals("WAITING", result.status());
         assertEquals("NEUTRAL", result.direction());
-        assertEquals(0, result.confirmedEvidence().size());
-        assertEquals(
-                new BigDecimal("0"),
-                result.confidencePercentage()
-        );
+        assertEquals(BigDecimal.ZERO, result.confidencePercentage());
     }
 
     @Test
-    void unconfirmedFlipShouldNotCountAsEvidence() throws Exception {
+    void oneConfirmedDetectorStartsAtFiftyPercent() throws Exception {
 
-        var result = evaluate(
-                flip(
-                        true,
-                        "BULLISH",
-                        "ROLE_REVERSAL_DETECTED_BUT_LATEST_CLOSE_DID_NOT_HOLD_FLIPPED_LEVEL"
-                ),
-                null,
-                null
-        );
-
-        assertEquals("WAITING", result.status());
-        assertEquals("NEUTRAL", result.direction());
-    }
-
-    @Test
-    void unconfirmedShiftShouldNotCountAsEvidence() throws Exception {
-
-        var result = evaluate(
-                null,
-                shift(
-                        true,
-                        "BEARISH",
-                        "OPPOSITE_SWEEP_WITHOUT_POST_SWEEP_STRUCTURAL_BREAK"
-                ),
-                null
-        );
-
-        assertEquals("WAITING", result.status());
-    }
-
-    @Test
-    void unconfirmedFakeoutShouldNotCountAsEvidence() throws Exception {
-
-        var result = evaluate(
-                null,
-                null,
-                fakeout(
-                        true,
-                        "BULLISH",
-                        "SWEEP_DETECTED_BUT_CANDLE_DID_NOT_CLOSE_BACK_INSIDE_LEVEL"
-                )
-        );
-
-        assertEquals("WAITING", result.status());
-    }
-
-    @Test
-    void confirmedBullishFlipAloneShouldBeProvisional()
-            throws Exception {
-
-        var result = evaluate(
-                flip(true, "BULLISH", CONFIRMED_FLIP),
-                null,
-                null
-        );
+        var result = evaluate(flip("BULLISH", FLIP, "50.00"), null, null);
 
         assertEquals("PROVISIONAL", result.status());
         assertEquals("UP", result.direction());
-        assertEquals(1, result.confirmedEvidence().size());
-        assertEquals(
-                new BigDecimal("50.00"),
-                result.confidencePercentage()
-        );
+        assertEquals(new BigDecimal("50.00"), result.confidencePercentage());
     }
 
     @Test
-    void confirmedBearishShiftAloneShouldBeProvisional()
+    void engineSelectsHighestIndependentDetectorConfidenceWithoutAdding()
             throws Exception {
 
         var result = evaluate(
-                null,
-                shift(true, "BEARISH", CONFIRMED_SHIFT),
+                flip("BEARISH", FLIP, "40.00"),
+                shift("BEARISH", SHIFT_DOWN, "50.00"),
                 null
         );
 
-        assertEquals("PROVISIONAL", result.status());
         assertEquals("DOWN", result.direction());
-        assertEquals(1, result.confirmedEvidence().size());
-        assertEquals(
-                new BigDecimal("50.00"),
-                result.confidencePercentage()
-        );
-    }
-
-    @Test
-    void confirmedBullishFakeoutAloneShouldBeProvisional()
-            throws Exception {
-
-        var result = evaluate(
-                null,
-                null,
-                fakeout(true, "BULLISH", CONFIRMED_FAKEOUT_UP)
-        );
-
-        assertEquals("PROVISIONAL", result.status());
-        assertEquals("UP", result.direction());
-        assertEquals(1, result.confirmedEvidence().size());
-        assertEquals(
-                new BigDecimal("50.00"),
-                result.confidencePercentage()
-        );
-    }
-
-    @Test
-    void confirmedBearishFakeoutAloneShouldBeProvisional()
-            throws Exception {
-
-        var result = evaluate(
-                null,
-                null,
-                fakeout(true, "BEARISH", CONFIRMED_FAKEOUT_DOWN)
-        );
-
-        assertEquals("PROVISIONAL", result.status());
-        assertEquals("DOWN", result.direction());
-    }
-
-    @Test
-    void flipAndFakeoutInSameDirectionShouldConfirm()
-            throws Exception {
-
-        var result = evaluate(
-                flip(true, "BULLISH", CONFIRMED_FLIP),
-                null,
-                fakeout(true, "BULLISH", CONFIRMED_FAKEOUT_UP)
-        );
-
-        assertEquals("CONFIRMED", result.status());
-        assertEquals("UP", result.direction());
-        assertEquals(2, result.confirmedEvidence().size());
-        assertEquals(
-                new BigDecimal("70.00"),
-                result.confidencePercentage()
-        );
-    }
-
-    @Test
-    void bearishFlipAndFakeoutInSameDirectionShouldConfirm()
-            throws Exception {
-
-        var result = evaluate(
-                flip(true, "BEARISH", CONFIRMED_FLIP),
-                null,
-                fakeout(true, "BEARISH", CONFIRMED_FAKEOUT_DOWN)
-        );
-
-        assertEquals("CONFIRMED", result.status());
-        assertEquals("DOWN", result.direction());
+        assertEquals(new BigDecimal("50.00"), result.confidencePercentage());
         assertEquals(2, result.confirmedEvidence().size());
     }
 
     @Test
-    void shiftAndFakeoutInSameDirectionShouldCountAsOneEvidence()
-            throws Exception {
+    void flipSeventyAndShiftFiftyRemainSeventy() throws Exception {
 
         var result = evaluate(
-                null,
-                shift(true, "BULLISH", CONFIRMED_SHIFT),
-                fakeout(true, "BULLISH", CONFIRMED_FAKEOUT_UP)
+                flip("BULLISH", FLIP, "70.00"),
+                shift("BULLISH", SHIFT_UP, "50.00"),
+                null
         );
 
-        assertEquals("PROVISIONAL", result.status());
-        assertEquals("UP", result.direction());
-        assertEquals(1, result.confirmedEvidence().size());
-        assertEquals(
-                new BigDecimal("50.00"),
-                result.confidencePercentage()
-        );
+        assertEquals(new BigDecimal("70.00"), result.confidencePercentage());
     }
 
     @Test
-    void oppositeShiftAndFakeoutShouldReturnMixed()
-            throws Exception {
+    void higherFlipConfidenceWinsWithoutBoostFromShift() throws Exception {
+
+        var result = evaluate(
+                flip("BULLISH", FLIP, "89.00"),
+                shift("BULLISH", SHIFT_UP, "50.00"),
+                null
+        );
+
+        assertEquals(new BigDecimal("89.00"), result.confidencePercentage());
+    }
+
+    @Test
+    void threeConfirmedDetectorsAtFiftyRemainFifty() throws Exception {
+
+        var result = evaluate(
+                flip("BEARISH", FLIP, "50.00"),
+                shift("BEARISH", SHIFT_DOWN, "50.00"),
+                fakeout("BEARISH", FAKEOUT_DOWN, "50.00")
+        );
+
+        assertEquals(new BigDecimal("50.00"), result.confidencePercentage());
+        assertEquals(3, result.confirmedEvidence().size());
+    }
+
+    @Test
+    void shiftEightyWinsOverFakeoutSeventy() throws Exception {
 
         var result = evaluate(
                 null,
-                shift(true, "BULLISH", CONFIRMED_SHIFT),
-                fakeout(true, "BEARISH", CONFIRMED_FAKEOUT_DOWN)
+                shift("BEARISH", SHIFT_DOWN, "80.00"),
+                fakeout("BEARISH", FAKEOUT_DOWN, "70.00")
+        );
+
+        assertEquals(new BigDecimal("80.00"), result.confidencePercentage());
+    }
+
+    @Test
+    void conflictingConfirmedDetectorsProduceMixedZero() throws Exception {
+
+        var result = evaluate(
+                flip("BULLISH", FLIP, "80.00"),
+                shift("BEARISH", SHIFT_DOWN, "70.00"),
+                null
         );
 
         assertEquals("MIXED", result.status());
         assertEquals("MIXED", result.direction());
-        assertEquals(
-                BigDecimal.ZERO,
-                result.confidencePercentage()
-        );
+        assertEquals(BigDecimal.ZERO, result.confidencePercentage());
     }
 
     @Test
-    void oppositeFlipAndFakeoutShouldReturnMixed()
-            throws Exception {
+    void invalidDetectorReasonIsIgnored() throws Exception {
 
         var result = evaluate(
-                flip(true, "BULLISH", CONFIRMED_FLIP),
-                null,
-                fakeout(true, "BEARISH", CONFIRMED_FAKEOUT_DOWN)
+                flip("BULLISH", "ROLE_REVERSAL_NOT_CONFIRMED", "90.00"),
+                shift("BULLISH", SHIFT_UP, "50.00"),
+                null
         );
 
-        assertEquals("MIXED", result.status());
-        assertEquals("MIXED", result.direction());
+        assertEquals(new BigDecimal("50.00"), result.confidencePercentage());
+        assertEquals(List.of("CONFIRMED_SHIFT"), result.confirmedEvidence());
     }
 
     @Test
-    void unconfirmedFakeoutMustNotConflictWithConfirmedShift()
-            throws Exception {
+    void agreeingUpDirectionsAtSeventyProduceBuy() throws Exception {
 
-        var result = evaluate(
-                null,
-                shift(true, "BULLISH", CONFIRMED_SHIFT),
-                fakeout(
-                        true,
-                        "BEARISH",
-                        "FAKEOUT_RECLAIM_INVALIDATED_BY_LATER_CANDLE_CLOSE"
-                )
+        var result = combineTimeframes(
+                "SHORT_TERM",
+                timeframe("15M", "UP", "80.00"),
+                timeframe("4H", "UP", "70.00")
         );
 
-        assertEquals("PROVISIONAL", result.status());
-        assertEquals("UP", result.direction());
-        assertEquals(1, result.confirmedEvidence().size());
+        assertTrue(result.directionAgreement());
+        assertEquals("UP", result.predictedDirection());
+        assertEquals("BUY", result.signal());
+        assertEquals(new BigDecimal("70.00"), result.confidencePercentage());
+        assertNull(result.probability());
+        assertFalse(result.probabilityValidated());
     }
 
     @Test
-    void unconfirmedFlipMustNotConfirmWithFakeout()
-            throws Exception {
+    void agreeingDownDirectionsAtSeventyProduceSell() throws Exception {
 
-        var result = evaluate(
-                flip(
-                        true,
-                        "BULLISH",
-                        "ROLE_REVERSAL_DETECTED_BUT_LATEST_CLOSE_DID_NOT_HOLD_FLIPPED_LEVEL"
-                ),
-                null,
-                fakeout(true, "BULLISH", CONFIRMED_FAKEOUT_UP)
+        var result = combineTimeframes(
+                "LONG_TERM",
+                timeframe("1H", "DOWN", "70.00"),
+                timeframe("1D", "DOWN", "89.00")
         );
 
-        assertEquals("PROVISIONAL", result.status());
-        assertEquals("UP", result.direction());
-        assertEquals(1, result.confirmedEvidence().size());
+        assertTrue(result.directionAgreement());
+        assertEquals("DOWN", result.predictedDirection());
+        assertEquals("SELL", result.signal());
+        assertEquals(new BigDecimal("70.00"), result.confidencePercentage());
     }
 
     @Test
-    void flipAndFakeoutWithDifferentDirectionsMustNotConfirm()
-            throws Exception {
+    void agreeingDirectionsBelowSeventyProduceWait() throws Exception {
 
-        var result = evaluate(
-                flip(true, "BULLISH", CONFIRMED_FLIP),
-                null,
-                fakeout(true, "BEARISH", CONFIRMED_FAKEOUT_DOWN)
+        var result = combineTimeframes(
+                "SHORT_TERM",
+                timeframe("15M", "UP", "69.99"),
+                timeframe("4H", "UP", "80.00")
         );
 
-        assertEquals("MIXED", result.status());
-        assertEquals("MIXED", result.direction());
-        assertEquals(2, result.confirmedEvidence().size());
+        assertTrue(result.directionAgreement());
+        assertEquals("UP", result.predictedDirection());
+        assertEquals("WAIT", result.signal());
+        assertEquals(new BigDecimal("69.99"), result.confidencePercentage());
+    }
+
+    @Test
+    void conflictingTimeframeDirectionsProduceWait() throws Exception {
+
+        var result = combineTimeframes(
+                "SHORT_TERM",
+                timeframe("15M", "UP", "89.00"),
+                timeframe("4H", "DOWN", "80.00")
+        );
+
+        assertFalse(result.directionAgreement());
+        assertEquals("NEUTRAL", result.predictedDirection());
+        assertEquals("WAIT", result.signal());
+        assertEquals(BigDecimal.ZERO, result.confidencePercentage());
+    }
+
+    @Test
+    void neutralTimeframeDirectionProducesWait() throws Exception {
+
+        var result = combineTimeframes(
+                "LONG_TERM",
+                timeframe("1H", "UP", "89.00"),
+                timeframe("1D", "NEUTRAL", "80.00")
+        );
+
+        assertFalse(result.directionAgreement());
+        assertEquals("WAIT", result.signal());
+    }
+
+    @Test
+    void combinedConfidenceUsesTheWeakerTimeframe() throws Exception {
+
+        var result = combineTimeframes(
+                "SHORT_TERM",
+                timeframe("15M", "DOWN", "89.00"),
+                timeframe("4H", "DOWN", "80.00")
+        );
+
+        assertEquals(new BigDecimal("80.00"), result.confidencePercentage());
+        assertEquals("SELL", result.signal());
     }
 }

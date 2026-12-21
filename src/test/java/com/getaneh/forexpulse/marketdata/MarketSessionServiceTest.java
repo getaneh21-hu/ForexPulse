@@ -122,4 +122,46 @@ class MarketSessionServiceTest {
         assertFalse(service.isMarketOpenAt(
                 newYorkTime(2026, 12, 21, 17, 30)));
     }
+    @Test
+void sundayReopeningMustReturnActualSessionOpeningTime() {
+    Instant expected = newYorkTime(2026, 12, 20, 18, 0);
+    Instant current = newYorkTime(2026, 12, 20, 18, 15);
+
+    assertEquals(
+            expected,
+            service.findSessionOpenedAt(current).orElseThrow()
+    );
+}
+
+@Test
+void weekdayReopeningAfterDailyBreakMustReturnSixPm() {
+    Instant expected = newYorkTime(2026, 12, 21, 18, 0);
+    Instant current = newYorkTime(2026, 12, 21, 18, 10);
+
+    assertEquals(
+            expected,
+            service.findSessionOpenedAt(current).orElseThrow()
+    );
+}
+
+@Test
+void closedMarketMustNotHaveCurrentSessionOpeningTime() {
+    Instant closedTime = newYorkTime(2026, 12, 20, 17, 30);
+
+    assertTrue(
+            service.findSessionOpenedAt(closedTime).isEmpty()
+    );
+}
+
+@Test
+void holidayMustNotBeTreatedAsAnOpenSession() {
+    MarketSessionService holidayService =
+            new MarketSessionService("2026-12-21");
+
+    Instant holidayTime = newYorkTime(2026, 12, 21, 12, 0);
+
+    assertTrue(
+            holidayService.findSessionOpenedAt(holidayTime).isEmpty()
+    );
+}
 }
