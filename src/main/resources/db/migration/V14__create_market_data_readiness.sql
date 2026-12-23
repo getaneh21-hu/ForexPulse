@@ -1,4 +1,5 @@
-﻿CREATE TABLE market_session_state (
+﻿
+CREATE TABLE market_session_state (
     id BIGSERIAL PRIMARY KEY,
     instrument_id BIGINT NOT NULL UNIQUE,
     session_status VARCHAR(20) NOT NULL,

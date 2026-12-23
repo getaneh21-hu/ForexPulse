@@ -12,6 +12,8 @@ import lombok.Setter;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
 
 @Entity
 @Table(name = "forecasts")
@@ -71,6 +73,10 @@ public class Forecast {
     @Column(name = "target_time", nullable = false)
     private OffsetDateTime targetTime;
 
+    // Opening timestamp of the completed market candle used for analysis.
+    @Column(name = "source_candle_time")
+    private OffsetDateTime sourceCandleTime;
+
     // Market price at forecast generation.
     @DecimalMin("0.00000001")
     @Column(name = "reference_price", precision = 20, scale = 8)
@@ -88,4 +94,25 @@ public class Forecast {
 
     @Column(name = "evaluated_at")
     private OffsetDateTime evaluatedAt;
+
+    @OneToMany(
+            mappedBy = "forecast",
+            cascade = CascadeType.ALL,
+            orphanRemoval = true
+    )
+    @OrderBy("id ASC")
+    private List<ForecastContributingStrategy> contributingStrategies =
+            new ArrayList<>();
+
+    public void addContributingStrategy(
+            ForecastContributingStrategy strategy) {
+
+        if (strategy == null) {
+            throw new IllegalArgumentException(
+                    "Contributing strategy cannot be null.");
+        }
+
+        contributingStrategies.add(strategy);
+        strategy.setForecast(this);
+    }
 }

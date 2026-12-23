@@ -14,6 +14,12 @@ import static org.mockito.Mockito.mock;
 
 class ShiftDetectionServiceTest {
 
+    private static final String STRATEGY_ID =
+            "SUPPORT_RESISTANCE_STRUCTURAL_SHIFT";
+
+    private static final String STRATEGY_NAME =
+            "ForexPulse Support and Resistance Structural Shift";
+
     private static final OffsetDateTime BASE =
             OffsetDateTime.parse("2026-12-18T08:00:00Z");
 
@@ -52,8 +58,8 @@ class ShiftDetectionServiceTest {
                 result.reason()
         );
         assertEquals(new BigDecimal("200"), result.referenceLevel());
-        assertEquals(BASE.plusMinutes(1), result.confirmationTime());
-        assertEquals(new BigDecimal("50.00"), result.confidenceScore());
+
+        assertConfirmedMetadata(result, "BULLISH", BASE.plusMinutes(1));
     }
 
     @Test
@@ -83,6 +89,8 @@ class ShiftDetectionServiceTest {
                 "NO_CONFIRMED_SUPPORT_RESISTANCE_BREAK",
                 result.reason()
         );
+
+        assertUndetectedMetadata(result);
     }
 
     @Test
@@ -110,8 +118,8 @@ class ShiftDetectionServiceTest {
                 result.reason()
         );
         assertEquals(new BigDecimal("100"), result.referenceLevel());
-        assertEquals(BASE.plusMinutes(1), result.confirmationTime());
-        assertEquals(new BigDecimal("50.00"), result.confidenceScore());
+
+        assertConfirmedMetadata(result, "BEARISH", BASE.plusMinutes(1));
     }
 
     @Test
@@ -140,6 +148,8 @@ class ShiftDetectionServiceTest {
                 "NO_CONFIRMED_SUPPORT_RESISTANCE_BREAK",
                 result.reason()
         );
+
+        assertUndetectedMetadata(result);
     }
 
     @Test
@@ -166,6 +176,8 @@ class ShiftDetectionServiceTest {
         assertTrue(result.detected());
         assertEquals("BULLISH", result.direction());
         assertEquals(bd("205"), result.referenceLevel());
+
+        assertConfirmedMetadata(result, "BULLISH", BASE.plusMinutes(1));
     }
 
     @Test
@@ -192,6 +204,8 @@ class ShiftDetectionServiceTest {
         assertTrue(result.detected());
         assertEquals("BEARISH", result.direction());
         assertEquals(bd("100"), result.referenceLevel());
+
+        assertConfirmedMetadata(result, "BEARISH", BASE.plusMinutes(1));
     }
 
     @Test
@@ -219,6 +233,8 @@ class ShiftDetectionServiceTest {
                 result.reason()
         );
         assertEquals(bd("0"), result.confidenceScore());
+
+        assertUndetectedMetadata(result);
     }
 
     @Test
@@ -245,6 +261,8 @@ class ShiftDetectionServiceTest {
                 "NO_CONFIRMED_SUPPORT_RESISTANCE_BREAK",
                 result.reason()
         );
+
+        assertUndetectedMetadata(result);
     }
 
     @Test
@@ -274,7 +292,8 @@ class ShiftDetectionServiceTest {
         assertTrue(result.detected());
         assertEquals("BEARISH", result.direction());
         assertEquals(bd("80"), result.referenceLevel());
-        assertEquals(BASE.plusMinutes(2), result.confirmationTime());
+
+        assertConfirmedMetadata(result, "BEARISH", BASE.plusMinutes(2));
     }
 
     @Test
@@ -303,6 +322,8 @@ class ShiftDetectionServiceTest {
                 "NO_VALID_SUPPORT_OR_RESISTANCE_LEVELS",
                 result.reason()
         );
+
+        assertUndetectedMetadata(result);
     }
 
     @Test
@@ -328,6 +349,8 @@ class ShiftDetectionServiceTest {
                 "NO_VALID_SUPPORT_OR_RESISTANCE_LEVELS",
                 result.reason()
         );
+
+        assertUndetectedMetadata(result);
     }
 
     @Test
@@ -358,6 +381,8 @@ class ShiftDetectionServiceTest {
                 "SUPPORT_RESISTANCE_CONTEXT_MISMATCH",
                 result.reason()
         );
+
+        assertUndetectedMetadata(result);
     }
 
     @Test
@@ -388,6 +413,8 @@ class ShiftDetectionServiceTest {
                 "SUPPORT_RESISTANCE_CONTEXT_MISMATCH",
                 result.reason()
         );
+
+        assertUndetectedMetadata(result);
     }
 
     @Test
@@ -418,6 +445,8 @@ class ShiftDetectionServiceTest {
                 "INSUFFICIENT_VALID_CANDLES",
                 result.reason()
         );
+
+        assertUndetectedMetadata(result);
     }
 
     @Test
@@ -438,6 +467,8 @@ class ShiftDetectionServiceTest {
                 "NO_VALID_SUPPORT_OR_RESISTANCE_LEVELS",
                 result.reason()
         );
+
+        assertUndetectedMetadata(result);
     }
 
     @Test
@@ -455,6 +486,8 @@ class ShiftDetectionServiceTest {
                 "SUPPORT_RESISTANCE_DATA_UNAVAILABLE",
                 result.reason()
         );
+
+        assertUndetectedMetadata(result);
     }
 
     @Test
@@ -466,6 +499,29 @@ class ShiftDetectionServiceTest {
                         (MarketTrendService.MarketAnalysisContext) null
                 )
         );
+    }
+
+    private void assertConfirmedMetadata(
+            ShiftDetectionService.ShiftResult result,
+            String expectedDirection,
+            OffsetDateTime expectedConfirmationTime) {
+
+        assertEquals(STRATEGY_ID, result.strategyId());
+        assertEquals(STRATEGY_NAME, result.strategyName());
+        assertEquals(expectedDirection, result.direction());
+        assertEquals(expectedConfirmationTime, result.confirmationTime());
+        assertEquals(new BigDecimal("50.00"), result.confidenceScore());
+        assertNotNull(result.analyzedAt());
+    }
+
+    private void assertUndetectedMetadata(
+            ShiftDetectionService.ShiftResult result) {
+
+        assertEquals(STRATEGY_ID, result.strategyId());
+        assertEquals(STRATEGY_NAME, result.strategyName());
+        assertNull(result.confirmationTime());
+        assertEquals(BigDecimal.ZERO, result.confidenceScore());
+        assertNotNull(result.analyzedAt());
     }
 
     private MarketTrendService.MarketAnalysisContext context(

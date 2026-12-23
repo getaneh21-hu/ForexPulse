@@ -14,6 +14,12 @@ import static org.mockito.Mockito.mock;
 
 class FakeoutDetectionServiceTest {
 
+    private static final String STRATEGY_ID =
+            "LIQUIDITY_SWEEP_RECLAIM";
+
+    private static final String STRATEGY_NAME =
+            "ForexPulse Liquidity Sweep and Reclaim";
+
     private static final OffsetDateTime BASE =
             OffsetDateTime.parse("2026-12-18T08:00:00Z");
 
@@ -26,14 +32,12 @@ class FakeoutDetectionServiceTest {
     }
 
     @Test
-    void confirmsBullishFakeoutFromIndividualConfirmedSwingLow() {
+    void confirmsBullishFakeoutWithBasicConfidence() {
 
         var context = context(
                 List.of(
-                        candle(2, "103", "106", "102", "104"),
-                        candle(1, "101", "104", "98", "102")),
-                List.of(swing("LOW", "100", 0)),
-                "104");
+                        candle(1, "101", "110", "98", "100.5")),
+                List.of(swing("LOW", "100", 0)));
 
         var result = service.analyze(context);
 
@@ -44,41 +48,121 @@ class FakeoutDetectionServiceTest {
                 "BULLISH_FAKEOUT_CONFIRMED_AFTER_SELL_SIDE_SWEEP_AND_RECLAIM",
                 result.reason());
 
-        assertEquals(
-                new BigDecimal("50.00"),
-                result.confidenceScore());
+        assertEquals(new BigDecimal("50.00"), result.confidenceScore());
+        assertEquals(BASE.plusMinutes(1), result.confirmationTime());
 
-        assertEquals(
-                BASE.plusMinutes(1),
-                result.confirmationTime());
+        assertStrategyMetadata(result);
+
+        assertEquals(new BigDecimal("100"), result.liquidityLevel());
+        assertEquals(new BigDecimal("98"), result.sweepPrice());
+        assertEquals(new BigDecimal("100.5"), result.reclaimClosePrice());
     }
 
     @Test
-    void confirmsBearishFakeoutFromIndividualConfirmedSwingHigh() {
+    void confirmsBearishFakeoutWithBasicConfidence() {
 
         var context = context(
                 List.of(
-                        candle(2, "197", "199", "194", "196"),
-                        candle(1, "199", "202", "196", "198")),
-                List.of(swing("HIGH", "200", 0)),
-                "196");
+                        candle(1, "199", "202", "190", "199.5")),
+                List.of(swing("HIGH", "200", 0)));
 
         var result = service.analyze(context);
 
         assertTrue(result.detected());
         assertEquals("BEARISH", result.direction());
+        assertEquals(new BigDecimal("50.00"), result.confidenceScore());
 
-        assertEquals(
-                "BEARISH_FAKEOUT_CONFIRMED_AFTER_BUY_SIDE_SWEEP_AND_RECLAIM",
-                result.reason());
+        assertEquals(BASE.plusMinutes(1), result.confirmationTime());
+        assertStrategyMetadata(result);
 
-        assertEquals(
-                new BigDecimal("50.00"),
-                result.confidenceScore());
+        assertEquals(new BigDecimal("200"), result.liquidityLevel());
+        assertEquals(new BigDecimal("202"), result.sweepPrice());
+        assertEquals(new BigDecimal("199.5"), result.reclaimClosePrice());
     }
 
     @Test
-    void detectsEqualLowPoolAsAnIndependentReferenceLevel() {
+    void assignsSixtyPercentWhenReclaimStrengthIsAtLeastTwentyFivePercent() {
+
+        var context = context(
+                List.of(
+                        candle(1, "101", "104", "98", "102")),
+                List.of(swing("LOW", "100", 0)));
+
+        var result = service.analyze(context);
+
+        assertTrue(result.detected());
+        assertEquals("BULLISH", result.direction());
+        assertEquals(new BigDecimal("60.00"), result.confidenceScore());
+        assertEquals(BASE.plusMinutes(1), result.confirmationTime());
+
+        assertStrategyMetadata(result);
+    }
+
+    @Test
+    void assignsSeventyPercentAfterOneFollowThroughClose() {
+
+        var context = context(
+                List.of(
+                        candle(2, "102", "104", "99", "103"),
+                        candle(1, "101", "104", "98", "102")),
+                List.of(swing("LOW", "100", 0)));
+
+        var result = service.analyze(context);
+
+        assertTrue(result.detected());
+        assertEquals("BULLISH", result.direction());
+        assertEquals(new BigDecimal("70.00"), result.confidenceScore());
+
+        // Confirmation remains the original reclaim candle.
+        assertEquals(BASE.plusMinutes(1), result.confirmationTime());
+
+        assertStrategyMetadata(result);
+    }
+
+    @Test
+    void assignsEightyPercentAfterTwoFollowThroughCloses() {
+
+        var context = context(
+                List.of(
+                        candle(3, "103", "105", "102", "104"),
+                        candle(2, "102", "104", "99", "103"),
+                        candle(1, "101", "104", "98", "102")),
+                List.of(swing("LOW", "100", 0)));
+
+        var result = service.analyze(context);
+
+        assertTrue(result.detected());
+        assertEquals("BULLISH", result.direction());
+        assertEquals(new BigDecimal("80.00"), result.confidenceScore());
+        assertEquals(BASE.plusMinutes(1), result.confirmationTime());
+
+        assertStrategyMetadata(result);
+    }
+
+    @Test
+    void assignsNinetyPercentWhenPriceBreaksReclaimCandleHigh() {
+
+        var context = context(
+                List.of(
+                        candle(5, "105", "107", "104", "106"),
+                        candle(4, "104", "106", "103", "105"),
+                        candle(3, "103", "105", "102", "104"),
+                        candle(2, "102", "104", "99", "103"),
+                        candle(1, "101", "104", "98", "102")),
+                List.of(swing("LOW", "100", 0)));
+
+        var result = service.analyze(context);
+
+        assertTrue(result.detected());
+        assertEquals("BULLISH", result.direction());
+        assertEquals(new BigDecimal("90.00"), result.confidenceScore());
+        assertEquals(BASE.plusMinutes(1), result.confirmationTime());
+
+        assertStrategyMetadata(result);
+    }
+
+    @Test
+    void doesNotCreateSyntheticEqualLowLiquidityLevel() {
 
         var context = context(
                 List.of(
@@ -86,31 +170,20 @@ class FakeoutDetectionServiceTest {
                         candle(2, "101", "104", "98", "102")),
                 List.of(
                         swing("LOW", "100", 0),
-                        swing("LOW", "100.05", 1)),
-                "104");
+                        swing("LOW", "100.05", 1)));
 
         var result = service.analyze(context);
 
         assertTrue(result.detected());
         assertEquals("BULLISH", result.direction());
-    }
 
-    @Test
-    void detectsEqualHighPoolAsAnIndependentReferenceLevel() {
+        assertStrategyMetadata(result);
 
-        var context = context(
-                List.of(
-                        candle(3, "197", "198", "194", "196"),
-                        candle(2, "199", "202", "196", "198")),
-                List.of(
-                        swing("HIGH", "200", 0),
-                        swing("HIGH", "200.05", 1)),
-                "196");
-
-        var result = service.analyze(context);
-
-        assertTrue(result.detected());
-        assertEquals("BEARISH", result.direction());
+        // The reported level must be an actual swing price.
+        assertTrue(
+                result.liquidityLevel().compareTo(new BigDecimal("100")) == 0
+                        || result.liquidityLevel()
+                        .compareTo(new BigDecimal("100.05")) == 0);
     }
 
     @Test
@@ -121,8 +194,7 @@ class FakeoutDetectionServiceTest {
                         candle(3, "100", "102", "98", "99"),
                         candle(2, "103", "105", "102", "104"),
                         candle(1, "101", "104", "98", "102")),
-                List.of(swing("LOW", "100", 0)),
-                "99");
+                List.of(swing("LOW", "100", 0)));
 
         var result = service.analyze(context);
 
@@ -131,6 +203,9 @@ class FakeoutDetectionServiceTest {
         assertEquals(
                 "NO_VALID_SWEEP_RECLAIM_PATTERN",
                 result.reason());
+        assertEquals(BigDecimal.ZERO, result.confidenceScore());
+
+        assertUndetectedMetadata(result);
     }
 
     @Test
@@ -140,10 +215,12 @@ class FakeoutDetectionServiceTest {
                 List.of(
                         candle(2, "103", "106", "102", "104"),
                         candle(1, "101", "104", "98", "102")),
-                List.of(),
-                "104");
+                List.of());
 
-        assertFalse(service.analyze(context).detected());
+        var result = service.analyze(context);
+
+        assertFalse(result.detected());
+        assertUndetectedMetadata(result);
     }
 
     @Test
@@ -154,9 +231,7 @@ class FakeoutDetectionServiceTest {
                         candle(2, "103", "106", "102", "104"),
                         candle(1, "101", "104", "98", "102")),
                 List.of(
-                        swingWithStatus(
-                                "LOW", "100", 0, "FORMING")),
-                "104");
+                        swingWithStatus("LOW", "100", 0, "FORMING")));
 
         var result = service.analyze(context);
 
@@ -164,18 +239,18 @@ class FakeoutDetectionServiceTest {
         assertEquals(
                 "NO_VALID_CONFIRMED_SWING_LEVELS_OR_CANDLES",
                 result.reason());
+
+        assertUndetectedMetadata(result);
     }
 
     @Test
     void returnsNeutralWhenBothDirectionsConfirmOnSameCandle() {
 
         var context = context(
-                List.of(
-                        candle(1, "100", "202", "98", "150")),
+                List.of(candle(1, "100", "202", "98", "150")),
                 List.of(
                         swing("HIGH", "200", 0),
-                        swing("LOW", "100", 0)),
-                "150");
+                        swing("LOW", "100", 0)));
 
         var result = service.analyze(context);
 
@@ -184,16 +259,30 @@ class FakeoutDetectionServiceTest {
         assertEquals(
                 "AMBIGUOUS_OPPOSING_FAKEOUTS",
                 result.reason());
+        assertEquals(BigDecimal.ZERO, result.confidenceScore());
 
-        assertEquals(
-                BigDecimal.ZERO,
-                result.confidenceScore());
+        assertUndetectedMetadata(result);
+    }
+
+    private void assertStrategyMetadata(
+            FakeoutDetectionService.FakeoutResult result) {
+
+        assertEquals(STRATEGY_ID, result.strategyId());
+        assertEquals(STRATEGY_NAME, result.strategyName());
+        assertNotNull(result.analyzedAt());
+    }
+
+    private void assertUndetectedMetadata(
+            FakeoutDetectionService.FakeoutResult result) {
+
+        assertStrategyMetadata(result);
+        assertNull(result.confirmationTime());
+        assertEquals(BigDecimal.ZERO, result.confidenceScore());
     }
 
     private MarketTrendService.MarketAnalysisContext context(
             List<MarketPrice> candles,
-            List<MarketTrendService.SwingPoint> swings,
-            String latestClose) {
+            List<MarketTrendService.SwingPoint> swings) {
 
         OffsetDateTime latest = candles.stream()
                 .map(MarketPrice::getCandleTime)
@@ -209,7 +298,9 @@ class FakeoutDetectionServiceTest {
                 null,
                 null,
                 swings,
-                new BigDecimal(latestClose),
+                candles.isEmpty()
+                        ? null
+                        : candles.get(0).getClose(),
                 latest,
                 candles.size(),
                 BASE);

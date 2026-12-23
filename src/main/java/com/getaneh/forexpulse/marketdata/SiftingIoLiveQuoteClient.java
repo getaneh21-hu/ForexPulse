@@ -2,6 +2,8 @@
 package com.getaneh.forexpulse.marketdata;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -12,9 +14,20 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Locale;
 
 @Component
 public class SiftingIoLiveQuoteClient {
+
+    private static final Logger log =
+            LoggerFactory.getLogger(SiftingIoLiveQuoteClient.class);
+
+    private static final Duration MAX_QUOTE_AGE =
+            Duration.ofSeconds(120);
+
+    private static final Duration MAX_FUTURE_CLOCK_SKEW =
+            Duration.ofSeconds(5);
 
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
@@ -28,16 +41,6 @@ public class SiftingIoLiveQuoteClient {
         this.baseUrl = baseUrl;
         this.apiKey = apiKey;
         this.objectMapper = new ObjectMapper();
-
-        // Temporary diagnostic: never print the actual API key.
-        System.out.println(
-                "SiftingIO API key loaded: "
-                        + (apiKey != null && !apiKey.isBlank())
-        );
-
-        System.out.println(
-                "SiftingIO base URL configured: " + baseUrl
-        );
 
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(15))
@@ -65,7 +68,7 @@ public class SiftingIoLiveQuoteClient {
 
         String normalizedSymbol =
                 symbol.trim()
-                        .toUpperCase()
+                        .toUpperCase(Locale.ROOT)
                         .replace("/", "");
 
         String category;
@@ -105,8 +108,7 @@ public class SiftingIoLiveQuoteClient {
 
                 throw new IllegalStateException(
                         "SiftingIO live quote request failed. HTTP "
-                                + response.statusCode()
-                                + ": " + response.body());
+                                + response.statusCode());
             }
 
             SiftingIoQuoteResponse quote =
@@ -129,18 +131,15 @@ public class SiftingIoLiveQuoteClient {
         } catch (IOException exception) {
 
             throw new IllegalStateException(
-                    "Could not retrieve SiftingIO live quote. "
-                            + "Request URL: " + url,
+                    "Could not retrieve SiftingIO live quote.",
                     exception);
 
         } catch (RuntimeException exception) {
 
-            System.err.println(
-                    "SiftingIO request failed for "
-                            + normalizedSymbol
-                            + ". URL: " + url
-                            + ". Error: " + exception.getMessage()
-            );
+            log.warn(
+                    "SiftingIO quote request failed for symbol={}: {}",
+                    normalizedSymbol,
+                    exception.getMessage());
 
             throw exception;
         }
@@ -150,12 +149,23 @@ public class SiftingIoLiveQuoteClient {
             SiftingIoQuoteResponse quote,
             String expectedSymbol) {
 
+        validateQuote(quote, expectedSymbol, Instant.now());
+    }
+
+    // Package-private so tests in this package can supply a fixed time.
+    void validateQuote(
+            SiftingIoQuoteResponse quote,
+            String expectedSymbol,
+            Instant now) {
+
         if (quote == null) {
             throw new IllegalStateException(
                     "SiftingIO returned an empty quote.");
         }
 
-        if (!expectedSymbol.equalsIgnoreCase(quote.symbol())) {
+        if (quote.symbol() == null
+                || !expectedSymbol.equalsIgnoreCase(quote.symbol())) {
+
             throw new IllegalStateException(
                     "SiftingIO returned an unexpected symbol.");
         }
@@ -175,6 +185,40 @@ public class SiftingIoLiveQuoteClient {
         if (quote.timestamp() <= 0) {
             throw new IllegalStateException(
                     "SiftingIO returned an invalid quote timestamp.");
+        }
+
+        Instant quoteTimestamp;
+
+        try {
+            quoteTimestamp = Instant.ofEpochMilli(quote.timestamp());
+        } catch (RuntimeException exception) {
+            throw new IllegalStateException(
+                    "SiftingIO returned an invalid quote timestamp.",
+                    exception);
+        }
+
+        if (quoteTimestamp.isAfter(
+                now.plus(MAX_FUTURE_CLOCK_SKEW))) {
+
+            throw new IllegalStateException(
+                    "SiftingIO returned a future-dated quote. "
+                            + "Quote timestamp=" + quoteTimestamp
+                            + ", current time=" + now);
+        }
+
+        Instant oldestAllowed = now.minus(MAX_QUOTE_AGE);
+
+        if (quoteTimestamp.isBefore(oldestAllowed)) {
+
+            Duration quoteAge =
+                    Duration.between(quoteTimestamp, now);
+
+            throw new IllegalStateException(
+                    "SiftingIO returned a stale quote. "
+                            + "Quote age=" + quoteAge.toSeconds()
+                            + " seconds, maximum allowed="
+                            + MAX_QUOTE_AGE.toSeconds()
+                            + " seconds.");
         }
 
         if (quote.bidSize() != null

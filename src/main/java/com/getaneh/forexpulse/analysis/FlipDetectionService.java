@@ -16,6 +16,17 @@ import java.util.Locale;
 @Transactional(readOnly = true)
 public class FlipDetectionService {
 
+    private static final String STRATEGY_ID =
+            "SUPPORT_RESISTANCE_ROLE_REVERSAL";
+
+    private static final String STRATEGY_NAME =
+            "ForexPulse Support and Resistance Role Reversal";
+
+    private static final BigDecimal CONFIRMED_CONFIDENCE =
+            new BigDecimal("50.00");
+
+    private static final BigDecimal ZERO = BigDecimal.ZERO;
+
     private final MarketTrendService marketTrendService;
     private final SupportResistanceService supportResistanceService;
 
@@ -372,9 +383,7 @@ public class FlipDetectionService {
                 latestClose,
                 confirmationTime,
                 OffsetDateTime.now(),
-                detected
-                        ? new BigDecimal("50.00")
-                        : BigDecimal.ZERO);
+                detected ? CONFIRMED_CONFIDENCE : ZERO);
     }
 
     private record CandleTimeRange(
@@ -388,11 +397,44 @@ public class FlipDetectionService {
             boolean detected,
             String direction,
             String reason,
+            String strategyId,
+            String strategyName,
             SupportResistanceService.PriceLevel brokenLevel,
             BigDecimal latestClose,
             OffsetDateTime confirmationTime,
             OffsetDateTime analyzedAt,
             BigDecimal confidenceScore) {
+
+        /*
+         * Compatibility constructor for the previous canonical
+         * result signature.
+         */
+        public FlipResult(
+                String symbol,
+                String timeframe,
+                boolean detected,
+                String direction,
+                String reason,
+                SupportResistanceService.PriceLevel brokenLevel,
+                BigDecimal latestClose,
+                OffsetDateTime confirmationTime,
+                OffsetDateTime analyzedAt,
+                BigDecimal confidenceScore) {
+
+            this(
+                    symbol,
+                    timeframe,
+                    detected,
+                    direction,
+                    reason,
+                    STRATEGY_ID,
+                    STRATEGY_NAME,
+                    brokenLevel,
+                    latestClose,
+                    confirmationTime,
+                    analyzedAt,
+                    confidenceScore);
+        }
 
         public FlipResult(
                 String symbol,
@@ -406,10 +448,9 @@ public class FlipDetectionService {
 
             this(
                     symbol, timeframe, detected, direction, reason,
+                    STRATEGY_ID, STRATEGY_NAME,
                     brokenLevel, latestClose, null, analyzedAt,
-                    detected
-                            ? new BigDecimal("50.00")
-                            : BigDecimal.ZERO);
+                    detected ? CONFIRMED_CONFIDENCE : ZERO);
         }
 
         public FlipResult(
@@ -425,6 +466,7 @@ public class FlipDetectionService {
 
             this(
                     symbol, timeframe, detected, direction, reason,
+                    STRATEGY_ID, STRATEGY_NAME,
                     brokenLevel, latestClose, null, analyzedAt,
                     confidenceScore);
         }

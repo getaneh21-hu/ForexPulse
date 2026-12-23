@@ -8,12 +8,14 @@ import com.getaneh.forexpulse.marketdata.MarketSessionService;
 import com.getaneh.forexpulse.repository.InstrumentRepository;
 import com.getaneh.forexpulse.repository.MarketPriceRepository;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
@@ -52,30 +54,62 @@ public class MarketTrendService {
     private static final Set<String> SUPPORTED_TIMEFRAMES =
             Set.of("15M", "1H", "4H", "1D");
 
+    private static final Duration FIFTEEN_MINUTE_MAX_DELAY =
+            Duration.ofMinutes(5);
+
+    private static final Duration FOUR_HOUR_MAX_DELAY =
+            Duration.ofHours(1);
+
     private final InstrumentRepository instrumentRepository;
     private final MarketPriceRepository marketPriceRepository;
     private final MarketSessionService marketSessionService;
+    private final Clock clock;
 
+    /*
+     * Spring uses this explicitly selected constructor.
+     * Production time is supplied by the system UTC clock.
+     */
+    @Autowired
     public MarketTrendService(
             InstrumentRepository instrumentRepository,
             MarketPriceRepository marketPriceRepository,
             MarketSessionService marketSessionService) {
 
+        this(
+                instrumentRepository,
+                marketPriceRepository,
+                marketSessionService,
+                Clock.systemUTC()
+        );
+    }
+
+    /*
+     * Package-private constructor for deterministic tests.
+     */
+    MarketTrendService(
+            InstrumentRepository instrumentRepository,
+            MarketPriceRepository marketPriceRepository,
+            MarketSessionService marketSessionService,
+            Clock clock) {
+
         this.instrumentRepository = instrumentRepository;
         this.marketPriceRepository = marketPriceRepository;
         this.marketSessionService = marketSessionService;
+        this.clock = clock;
     }
 
     public TrendResult analyze(String symbol, String timeframe) {
         return analyzeContext(symbol, timeframe).trend();
     }
 
-    public MarketAnalysisContext analyzeContext(
+    public OffsetDateTime getLatestValidCompletedCandleTime(
             String symbol,
             String timeframe) {
 
         String normalizedSymbol = normalizeSymbol(symbol);
         String normalizedTimeframe = normalizeTimeframe(timeframe);
+
+        Instant now = clock.instant();
 
         Instrument instrument = instrumentRepository
                 .findBySymbolIgnoreCase(normalizedSymbol)
@@ -84,7 +118,7 @@ public class MarketTrendService {
                 ));
 
         OffsetDateTime completedBefore =
-                calculateCompletedBefore(normalizedTimeframe);
+                calculateCompletedBefore(normalizedTimeframe, now);
 
         List<MarketPrice> retrievedCandles =
                 marketPriceRepository.findCompletedCandles(
@@ -102,16 +136,75 @@ public class MarketTrendService {
             );
         }
 
-        /*
-         * Normalize candle ordering explicitly.
-         * All internal analysis uses newest-first candles.
-         *
-         * Only valid OHLC candles belonging to an actual
-         * market session are retained.
-         */
-        List<MarketPrice> candles = new ArrayList<>(
-                retrievedCandles
+        List<MarketPrice> validCandles =
+                new ArrayList<>(retrievedCandles);
+
+        validCandles.removeIf(candle ->
+                !hasValidOhlc(candle)
+                        || !isValidMarketSessionCandle(
+                                candle,
+                                normalizedTimeframe
+                        )
         );
+
+        validCandles.sort(
+                Comparator.comparing(MarketPrice::getCandleTime)
+                        .reversed()
+        );
+
+        if (validCandles.size() < (SWING_LOOKBACK * 2) + 1) {
+            throw new IllegalArgumentException(
+                    "At least 5 valid completed market-session candles "
+                            + "are required. Available: "
+                            + validCandles.size()
+            );
+        }
+
+        validateLatestCandleFreshness(
+                validCandles.get(0),
+                normalizedTimeframe,
+                now
+        );
+
+        return validCandles.get(0).getCandleTime();
+    }
+
+    public MarketAnalysisContext analyzeContext(
+            String symbol,
+            String timeframe) {
+
+        String normalizedSymbol = normalizeSymbol(symbol);
+        String normalizedTimeframe = normalizeTimeframe(timeframe);
+
+        Instant now = clock.instant();
+
+        Instrument instrument = instrumentRepository
+                .findBySymbolIgnoreCase(normalizedSymbol)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Instrument not found: " + normalizedSymbol
+                ));
+
+        OffsetDateTime completedBefore =
+                calculateCompletedBefore(normalizedTimeframe, now);
+
+        List<MarketPrice> retrievedCandles =
+                marketPriceRepository.findCompletedCandles(
+                        instrument,
+                        normalizedTimeframe,
+                        completedBefore,
+                        PageRequest.of(0, MAX_CANDLES)
+                );
+
+        if (retrievedCandles == null || retrievedCandles.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "No completed candles are available for "
+                            + normalizedSymbol + " "
+                            + normalizedTimeframe + "."
+            );
+        }
+
+        List<MarketPrice> candles =
+                new ArrayList<>(retrievedCandles);
 
         candles.removeIf(candle ->
                 !hasValidOhlc(candle)
@@ -134,9 +227,12 @@ public class MarketTrendService {
             );
         }
 
-        /*
-         * Swing detection and BOS use the same normalized candles.
-         */
+        validateLatestCandleFreshness(
+                candles.get(0),
+                normalizedTimeframe,
+                now
+        );
+
         List<SwingPoint> allSwingPoints =
                 detectSwingPoints(candles);
 
@@ -200,7 +296,7 @@ public class MarketTrendService {
                 latestClose,
                 latestCandleTime,
                 candles.size(),
-                OffsetDateTime.now()
+                OffsetDateTime.ofInstant(now, ZoneOffset.UTC)
         );
 
         return new MarketAnalysisContext(
@@ -208,6 +304,71 @@ public class MarketTrendService {
                 candles,
                 allSwingPoints
         );
+    }
+
+    /*
+     * Package-private so the test class can verify the exact
+     * freshness boundaries without needing database setup.
+     */
+    void validateLatestCandleFreshness(
+            MarketPrice candle,
+            String timeframe,
+            Instant now) {
+
+        Duration candleDuration;
+        Duration maximumDelay;
+
+        switch (timeframe) {
+
+            case "15M" -> {
+                candleDuration = Duration.ofMinutes(15);
+                maximumDelay = FIFTEEN_MINUTE_MAX_DELAY;
+            }
+
+            case "4H" -> {
+                candleDuration = Duration.ofHours(4);
+                maximumDelay = FOUR_HOUR_MAX_DELAY;
+            }
+
+            default -> {
+                return;
+            }
+        }
+
+        if (candle == null || candle.getCandleTime() == null) {
+            throw new IllegalStateException(
+                    "Cannot validate candle freshness: "
+                            + "candle timestamp is missing."
+            );
+        }
+
+        Instant completionTime =
+                candle.getCandleTime()
+                        .toInstant()
+                        .plus(candleDuration);
+
+        Duration delay =
+                Duration.between(completionTime, now);
+
+        if (delay.isNegative()) {
+            throw new IllegalStateException(
+                    "Incomplete candle rejected. "
+                            + "Timeframe=" + timeframe
+                            + ", candleTime=" + candle.getCandleTime()
+                            + ", completionTime=" + completionTime
+            );
+        }
+
+        if (delay.compareTo(maximumDelay) > 0) {
+            throw new IllegalStateException(
+                    "Stale candle rejected. "
+                            + "Timeframe=" + timeframe
+                            + ", candleTime=" + candle.getCandleTime()
+                            + ", completionTime=" + completionTime
+                            + ", delay=" + delay
+                            + ", maximumAllowedDelay=" + maximumDelay
+            );
+        }
     }
 
     private String normalizeSymbol(String symbol) {
@@ -241,10 +402,6 @@ public class MarketTrendService {
         return normalized;
     }
 
-    /**
-     * Strict OHLC validation.
-     * Every price must be inside the candle's high/low range.
-     */
     private boolean hasValidOhlc(MarketPrice candle) {
 
         if (candle == null
@@ -268,27 +425,6 @@ public class MarketTrendService {
                 && low.compareTo(close) <= 0;
     }
 
-    /**
-     * Validates candle timestamps against the actual Forex
-     * market calendar.
-     *
-     * Intraday candles:
-     * The candle opening timestamp must be inside an open session.
-     *
-     * Daily candles:
-     * A daily candle represents the session beginning at 17:00
-     * New York time and ending at the next 17:00 boundary.
-     *
-     * A Sunday daily candle is valid if its session contains
-     * actual open market time after the Sunday reopening.
-     *
-     * Uses MarketSessionService as the source of truth for:
-     * - Weekends
-     * - Sunday reopening
-     * - Friday closing
-     * - Daily market breaks
-     * - Configured holidays
-     */
     private boolean isValidMarketSessionCandle(
             MarketPrice candle,
             String timeframe) {
@@ -300,21 +436,12 @@ public class MarketTrendService {
         Instant candleInstant =
                 candle.getCandleTime().toInstant();
 
-        /*
-         * Intraday candles must start while the market is open.
-         */
         if (!"1D".equals(timeframe)) {
             return marketSessionService.isMarketOpenAt(
                     candleInstant
             );
         }
 
-        /*
-         * Daily candle session:
-         * 17:00 New York time -> next day 17:00 New York time.
-         *
-         * Using ZonedDateTime preserves daylight-saving changes.
-         */
         ZonedDateTime candleTime =
                 candle.getCandleTime()
                         .atZoneSameInstant(MARKET_ZONE);
@@ -330,13 +457,6 @@ public class MarketTrendService {
                         .atTime(DAILY_SESSION_START)
                         .atZone(MARKET_ZONE);
 
-        /*
-         * A daily candle is valid if its session contains
-         * at least one open market interval.
-         *
-         * Checking at 15-minute intervals respects the
-         * Forex market's daily break and weekly closures.
-         */
         ZonedDateTime checkTime =
                 sessionStart.plusMinutes(15);
 
@@ -353,14 +473,6 @@ public class MarketTrendService {
         return false;
     }
 
-    /**
-     * Detects confirmed swing highs and lows.
-     *
-     * Input: newest first.
-     * Output: chronological swing points.
-     *
-     * A swing requires two completed candles on both sides.
-     */
     private List<SwingPoint> detectSwingPoints(
             List<MarketPrice> candlesNewestFirst) {
 
@@ -431,10 +543,6 @@ public class MarketTrendService {
         return classifySwingCandidates(normalized);
     }
 
-    /**
-     * Removes consecutive same-type swing candidates.
-     * Keeps the most extreme candidate.
-     */
     private List<SwingCandidate> normalizeSwingCandidates(
             List<SwingCandidate> candidates) {
 
@@ -473,9 +581,6 @@ public class MarketTrendService {
         return normalized;
     }
 
-    /**
-     * Classifies swing points into HH, HL, LH and LL.
-     */
     private List<SwingPoint> classifySwingCandidates(
             List<SwingCandidate> candidates) {
 
@@ -566,9 +671,6 @@ public class MarketTrendService {
         return current.compareTo(previous) > 0 ? 1 : -1;
     }
 
-    /**
-     * Determines the latest structural pattern.
-     */
     private String determineSwingStructure(
             List<SwingPoint> highs,
             List<SwingPoint> lows) {
@@ -605,10 +707,6 @@ public class MarketTrendService {
         return "MIXED_OR_EQUAL_STRUCTURE";
     }
 
-    /**
-     * BOS has priority over the broader swing structure.
-     * A BOS is directional evidence, not an automatic trade signal.
-     */
     private String determineDirection(
             String swingStructure,
             String breakOfStructure) {
@@ -632,12 +730,6 @@ public class MarketTrendService {
         return "NEUTRAL";
     }
 
-    /**
-     * Finds the most recent confirmed close-based BOS.
-     *
-     * Candle order is already normalized by analyzeContext.
-     * One candle index map is built and shared across all swings.
-     */
     private String detectBreakOfStructure(
             List<MarketPrice> candlesNewestFirst,
             List<SwingPoint> highs,
@@ -730,12 +822,6 @@ public class MarketTrendService {
         return latestEvent.direction();
     }
 
-    /**
-     * A BOS must happen after the swing's two-candle
-     * right-side confirmation period.
-     *
-     * Requires a close crossing the swing level.
-     */
     private BosEvent findBreakEvent(
             List<MarketPrice> chronologicalCandles,
             Map<Instant, Integer> candleIndexes,
@@ -802,17 +888,14 @@ public class MarketTrendService {
         return null;
     }
 
-    /**
-     * Determines the latest completed candle boundary.
-     *
-     * Existing timeframe boundary logic is preserved.
-     */
-    private OffsetDateTime calculateCompletedBefore(String timeframe) {
+    private OffsetDateTime calculateCompletedBefore(
+            String timeframe,
+            Instant now) {
 
         if ("1D".equals(timeframe)) {
 
             ZonedDateTime nowNY =
-                    OffsetDateTime.now()
+                    OffsetDateTime.ofInstant(now, ZoneOffset.UTC)
                             .atZoneSameInstant(MARKET_ZONE);
 
             ZonedDateTime latestSessionBoundary =
@@ -841,7 +924,6 @@ public class MarketTrendService {
             );
         };
 
-        Instant now = Instant.now();
         long intervalSeconds = duration.getSeconds();
 
         long completedBoundaryEpoch =

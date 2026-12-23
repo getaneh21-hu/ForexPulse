@@ -16,6 +16,17 @@ import java.util.Locale;
 @Transactional(readOnly = true)
 public class ShiftDetectionService {
 
+    private static final String STRATEGY_ID =
+            "SUPPORT_RESISTANCE_STRUCTURAL_SHIFT";
+
+    private static final String STRATEGY_NAME =
+            "ForexPulse Support and Resistance Structural Shift";
+
+    private static final BigDecimal CONFIRMED_CONFIDENCE =
+            new BigDecimal("50.00");
+
+    private static final BigDecimal ZERO = BigDecimal.ZERO;
+
     private final MarketTrendService marketTrendService;
     private final SupportResistanceService supportResistanceService;
 
@@ -386,12 +397,12 @@ public class ShiftDetectionService {
                 detected,
                 direction,
                 reason,
+                STRATEGY_ID,
+                STRATEGY_NAME,
                 referenceLevel,
                 confirmationTime,
                 OffsetDateTime.now(),
-                detected
-                        ? new BigDecimal("50.00")
-                        : BigDecimal.ZERO
+                detected ? CONFIRMED_CONFIDENCE : ZERO
         );
     }
 
@@ -407,10 +418,42 @@ public class ShiftDetectionService {
             boolean detected,
             String direction,
             String reason,
+            String strategyId,
+            String strategyName,
             BigDecimal referenceLevel,
             OffsetDateTime confirmationTime,
             OffsetDateTime analyzedAt,
             BigDecimal confidenceScore) {
+
+        /*
+         * Compatibility constructor for the previous canonical
+         * result signature.
+         */
+        public ShiftResult(
+                String symbol,
+                String timeframe,
+                boolean detected,
+                String direction,
+                String reason,
+                BigDecimal referenceLevel,
+                OffsetDateTime confirmationTime,
+                OffsetDateTime analyzedAt,
+                BigDecimal confidenceScore) {
+
+            this(
+                    symbol,
+                    timeframe,
+                    detected,
+                    direction,
+                    reason,
+                    STRATEGY_ID,
+                    STRATEGY_NAME,
+                    referenceLevel,
+                    confirmationTime,
+                    analyzedAt,
+                    confidenceScore
+            );
+        }
 
         public ShiftResult(
                 String symbol,
@@ -423,10 +466,9 @@ public class ShiftDetectionService {
 
             this(
                     symbol, timeframe, detected, direction, reason,
+                    STRATEGY_ID, STRATEGY_NAME,
                     referenceLevel, null, analyzedAt,
-                    detected
-                            ? new BigDecimal("50.00")
-                            : BigDecimal.ZERO
+                    detected ? CONFIRMED_CONFIDENCE : ZERO
             );
         }
 
@@ -442,6 +484,7 @@ public class ShiftDetectionService {
 
             this(
                     symbol, timeframe, detected, direction, reason,
+                    STRATEGY_ID, STRATEGY_NAME,
                     referenceLevel, null, analyzedAt, confidenceScore
             );
         }

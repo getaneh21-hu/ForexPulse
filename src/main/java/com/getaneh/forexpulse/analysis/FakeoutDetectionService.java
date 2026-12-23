@@ -6,7 +6,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -18,8 +17,20 @@ import java.util.Set;
 @Transactional(readOnly = true)
 public class FakeoutDetectionService {
 
-    private static final int EQUAL_LEVEL_TOLERANCE_BPS = 10;
-    private static final BigDecimal BASIS_POINTS = BigDecimal.valueOf(10_000);
+    private static final String STRATEGY_ID = "LIQUIDITY_SWEEP_RECLAIM";
+    private static final String STRATEGY_NAME =
+            "ForexPulse Liquidity Sweep and Reclaim";
+
+    private static final BigDecimal ZERO = BigDecimal.ZERO;
+    private static final BigDecimal FIFTY = new BigDecimal("50.00");
+    private static final BigDecimal SIXTY = new BigDecimal("60.00");
+    private static final BigDecimal SEVENTY = new BigDecimal("70.00");
+    private static final BigDecimal EIGHTY = new BigDecimal("80.00");
+    private static final BigDecimal NINETY = new BigDecimal("90.00");
+    private static final BigDecimal ONE_HUNDRED = new BigDecimal("100");
+
+    private static final BigDecimal MIN_RECLAIM_STRENGTH =
+            new BigDecimal("0.25");
 
     private static final Set<String> CONFIRMED_HIGH_CLASSIFICATIONS =
             Set.of("CONFIRMED", "FIRST_HIGH", "HH", "LH", "EQUAL_HIGH");
@@ -111,11 +122,21 @@ public class FakeoutDetectionService {
                         ? "BEARISH"
                         : "BULLISH";
 
+                BigDecimal confidence =
+                        calculateConfidence(direction, candle, candles, i);
+
+                BigDecimal sweepPrice = "HIGH".equals(level.side())
+                        ? candle.getHigh()
+                        : candle.getLow();
+
                 validCandidates.add(new FakeoutCandidate(
                         direction,
                         level.price(),
+                        sweepPrice,
+                        candle.getClose(),
                         candle.getCandleTime(),
-                        level.side()));
+                        confidence));
+                        break;
             }
         }
 
@@ -154,7 +175,10 @@ public class FakeoutDetectionService {
                     "AMBIGUOUS_OPPOSING_FAKEOUTS");
         }
 
-        FakeoutCandidate latest = latestCandidates.get(0);
+        FakeoutCandidate latest = latestCandidates.stream()
+                .max(Comparator.comparing(
+                        FakeoutCandidate::confidence))
+                .orElseThrow();
 
         String reason = "BULLISH".equals(latest.direction())
                 ? "BULLISH_FAKEOUT_CONFIRMED_AFTER_SELL_SIDE_SWEEP_AND_RECLAIM"
@@ -167,7 +191,124 @@ public class FakeoutDetectionService {
                 latest.direction(),
                 reason,
                 latest.level(),
-                latest.confirmationTime());
+                latest.sweepPrice(),
+                latest.reclaimClosePrice(),
+                latest.confirmationTime(),
+                latest.confidence());
+    }
+
+    private BigDecimal calculateConfidence(
+            String direction,
+            MarketPrice confirmationCandle,
+            List<MarketPrice> candles,
+            int confirmationIndex) {
+
+        // 50%: the sweep and reclaim have already been confirmed.
+        BigDecimal confidence = FIFTY;
+
+        BigDecimal candleRange =
+                confirmationCandle.getHigh()
+                        .subtract(confirmationCandle.getLow());
+
+        if (candleRange.compareTo(ZERO) <= 0) {
+            return confidence;
+        }
+
+        BigDecimal reclaimDistance;
+
+        if ("BULLISH".equals(direction)) {
+            reclaimDistance = confirmationCandle.getClose()
+                    .subtract(confirmationCandle.getLow());
+        } else {
+            reclaimDistance = confirmationCandle.getHigh()
+                    .subtract(confirmationCandle.getClose());
+        }
+
+        // 60%: reclaim close is at least 25% into the candle range
+        // in the fakeout direction, measured from the swept extreme.
+        BigDecimal reclaimStrength = reclaimDistance.divide(
+                candleRange,
+                8,
+                java.math.RoundingMode.HALF_UP);
+
+        if (reclaimStrength.compareTo(MIN_RECLAIM_STRENGTH) < 0) {
+            return confidence;
+        }
+
+        confidence = SIXTY;
+
+        // 70%: the next candle closes beyond the reclaim candle's close
+        // in the fakeout direction.
+        if (confirmationIndex + 1 >= candles.size()) {
+            return confidence;
+        }
+
+        MarketPrice firstFollowThrough =
+                candles.get(confirmationIndex + 1);
+
+        if (!closesFurtherInDirection(
+                direction,
+                firstFollowThrough.getClose(),
+                confirmationCandle.getClose())) {
+            return confidence;
+        }
+
+        confidence = SEVENTY;
+
+        // 80%: the second follow-through candle also closes further
+        // in the same direction than the first follow-through candle.
+        if (confirmationIndex + 2 >= candles.size()) {
+            return confidence;
+        }
+
+        MarketPrice secondFollowThrough =
+                candles.get(confirmationIndex + 2);
+
+        if (!closesFurtherInDirection(
+                direction,
+                secondFollowThrough.getClose(),
+                firstFollowThrough.getClose())) {
+            return confidence;
+        }
+
+        confidence = EIGHTY;
+
+        // 90%: after both follow-through closes, price breaks the
+        // reclaim candle's opposite extreme in the fakeout direction.
+        for (int i = confirmationIndex + 3; i < candles.size(); i++) {
+
+            MarketPrice laterCandle = candles.get(i);
+
+            boolean brokeOppositeExtreme;
+
+            if ("BULLISH".equals(direction)) {
+                brokeOppositeExtreme =
+                        laterCandle.getHigh().compareTo(
+                                confirmationCandle.getHigh()) > 0;
+            } else {
+                brokeOppositeExtreme =
+                        laterCandle.getLow().compareTo(
+                                confirmationCandle.getLow()) < 0;
+            }
+
+            if (brokeOppositeExtreme) {
+                return NINETY;
+            }
+        }
+
+        return confidence;
+    }
+
+    private boolean closesFurtherInDirection(
+            String direction,
+            BigDecimal currentClose,
+            BigDecimal previousClose) {
+
+        if ("BULLISH".equals(direction)) {
+            return currentClose.compareTo(previousClose) > 0;
+        }
+
+        return currentClose.compareTo(previousClose) < 0;
     }
 
     private boolean isInvalidated(
@@ -212,7 +353,7 @@ public class FakeoutDetectionService {
                     || point.candleTime() == null
                     || point.type() == null
                     || point.classification() == null
-                    || point.price().compareTo(BigDecimal.ZERO) <= 0) {
+                    || point.price().compareTo(ZERO) <= 0) {
                 continue;
             }
 
@@ -240,103 +381,15 @@ public class FakeoutDetectionService {
             }
         }
 
-        if (result.isEmpty()) {
-            return List.of();
-        }
-
-        addEqualLevelPools(result);
-
-        return result;
-    }
-
-    private void addEqualLevelPools(
-            List<ReferenceLevel> references) {
-
-        for (String side : List.of("HIGH", "LOW")) {
-
-            List<ReferenceLevel> typedLevels =
-                    references.stream()
-                            .filter(level -> side.equals(level.side()))
-                            .sorted(Comparator.comparing(
-                                    ReferenceLevel::price))
-                            .toList();
-
-            int index = 0;
-
-            while (index < typedLevels.size()) {
-
-                ReferenceLevel anchor = typedLevels.get(index);
-
-                List<ReferenceLevel> group = new ArrayList<>();
-                group.add(anchor);
-
-                int next = index + 1;
-
-                while (next < typedLevels.size()) {
-
-                    ReferenceLevel candidate = typedLevels.get(next);
-
-                    if (!isEqual(anchor.price(), candidate.price())) {
-                        break;
-                    }
-
-                    group.add(candidate);
-                    next++;
-                }
-
-                if (group.size() >= 2) {
-
-                    BigDecimal total = BigDecimal.ZERO;
-                    OffsetDateTime formedAt = null;
-
-                    for (ReferenceLevel level : group) {
-
-                        total = total.add(level.price());
-
-                        if (formedAt == null
-                                || level.formedAt().isAfter(formedAt)) {
-                            formedAt = level.formedAt();
-                        }
-                    }
-
-                    BigDecimal average = total.divide(
-                            BigDecimal.valueOf(group.size()),
-                            8,
-                            RoundingMode.HALF_UP);
-
-                    references.add(new ReferenceLevel(
-                            side,
-                            average,
-                            formedAt));
-                }
-
-                index = next;
-            }
-        }
-    }
-
-    private boolean isEqual(
-            BigDecimal first,
-            BigDecimal second) {
-
-        BigDecimal reference =
-                first.abs().max(second.abs());
-
-        if (reference.compareTo(BigDecimal.ZERO) == 0) {
-            return first.compareTo(second) == 0;
-        }
-
-        BigDecimal tolerance = reference
-                .multiply(BigDecimal.valueOf(
-                        EQUAL_LEVEL_TOLERANCE_BPS))
-                .divide(
-                        BASIS_POINTS,
-                        8,
-                        RoundingMode.HALF_UP);
-
-        return first.subtract(second)
-                .abs()
-                .compareTo(tolerance) <= 0;
+        // Keep actual confirmed swing prices.
+        // Do not create synthetic averaged or grouped liquidity levels.
+        return result.stream()
+                .distinct()
+                .sorted(Comparator
+                        .comparing(ReferenceLevel::formedAt)
+                        .thenComparing(ReferenceLevel::side)
+                        .thenComparing(ReferenceLevel::price))
+                .toList();
     }
 
     private List<MarketPrice> chronologicalCandles(
@@ -393,7 +446,10 @@ public class FakeoutDetectionService {
                 "NEUTRAL",
                 reason,
                 null,
-                null);
+                null,
+                null,
+                null,
+                ZERO);
     }
 
     private FakeoutResult result(
@@ -403,7 +459,10 @@ public class FakeoutDetectionService {
             String direction,
             String reason,
             BigDecimal level,
-            OffsetDateTime confirmationTime) {
+            BigDecimal sweepPrice,
+            BigDecimal reclaimClosePrice,
+            OffsetDateTime confirmationTime,
+            BigDecimal confidence) {
 
         return new FakeoutResult(
                 symbol,
@@ -411,12 +470,14 @@ public class FakeoutDetectionService {
                 detected,
                 direction,
                 reason,
+                STRATEGY_ID,
+                STRATEGY_NAME,
                 level,
+                sweepPrice,
+                reclaimClosePrice,
                 confirmationTime,
                 OffsetDateTime.now(),
-                detected
-                        ? new BigDecimal("50.00")
-                        : BigDecimal.ZERO);
+                confidence);
     }
 
     private record ReferenceLevel(
@@ -428,8 +489,10 @@ public class FakeoutDetectionService {
     private record FakeoutCandidate(
             String direction,
             BigDecimal level,
+            BigDecimal sweepPrice,
+            BigDecimal reclaimClosePrice,
             OffsetDateTime confirmationTime,
-            String side) {
+            BigDecimal confidence) {
     }
 
     public record FakeoutResult(
@@ -438,10 +501,43 @@ public class FakeoutDetectionService {
             boolean detected,
             String direction,
             String reason,
+            String strategyId,
+            String strategyName,
             BigDecimal liquidityLevel,
+            BigDecimal sweepPrice,
+            BigDecimal reclaimClosePrice,
             OffsetDateTime confirmationTime,
             OffsetDateTime analyzedAt,
             BigDecimal confidenceScore) {
+
+        // Compatibility constructor for existing callers using the
+        // previous canonical result fields.
+        public FakeoutResult(
+                String symbol,
+                String timeframe,
+                boolean detected,
+                String direction,
+                String reason,
+                BigDecimal liquidityLevel,
+                OffsetDateTime confirmationTime,
+                OffsetDateTime analyzedAt,
+                BigDecimal confidenceScore) {
+
+            this(
+                    symbol,
+                    timeframe,
+                    detected,
+                    direction,
+                    reason,
+                    STRATEGY_ID,
+                    STRATEGY_NAME,
+                    liquidityLevel,
+                    null,
+                    null,
+                    confirmationTime,
+                    analyzedAt,
+                    confidenceScore);
+        }
 
         public FakeoutResult(
                 String symbol,
@@ -458,12 +554,14 @@ public class FakeoutDetectionService {
                     detected,
                     direction,
                     reason,
+                    STRATEGY_ID,
+                    STRATEGY_NAME,
                     liquidityLevel,
                     null,
+                    null,
+                    null,
                     analyzedAt,
-                    detected
-                            ? new BigDecimal("50.00")
-                            : BigDecimal.ZERO);
+                    detected ? FIFTY : ZERO);
         }
 
         public FakeoutResult(
@@ -482,7 +580,11 @@ public class FakeoutDetectionService {
                     detected,
                     direction,
                     reason,
+                    STRATEGY_ID,
+                    STRATEGY_NAME,
                     liquidityLevel,
+                    null,
+                    null,
                     null,
                     analyzedAt,
                     confidenceScore);

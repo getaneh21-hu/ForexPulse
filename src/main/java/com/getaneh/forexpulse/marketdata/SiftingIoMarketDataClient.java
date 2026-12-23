@@ -31,6 +31,12 @@ public class SiftingIoMarketDataClient {
 
     private static final int PAGE_LIMIT = 2000;
 
+    /*
+     * Safety limit to prevent an unbounded pagination loop
+     * if the provider keeps returning new cursors.
+     */
+    private static final int MAX_PAGES = 1000;
+
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
     private final String baseUrl;
@@ -40,9 +46,14 @@ public class SiftingIoMarketDataClient {
             @Value("${siftingio.base-url}") String baseUrl,
             @Value("${siftingio.api-key}") String apiKey) {
 
-        this.objectMapper = new ObjectMapper();
-        this.baseUrl = baseUrl;
+        if (baseUrl == null || baseUrl.isBlank()) {
+            throw new IllegalArgumentException(
+                    "SiftingIO base URL is not configured.");
+        }
+
+        this.baseUrl = baseUrl.replaceAll("/+$", "");
         this.apiKey = apiKey;
+        this.objectMapper = new ObjectMapper();
 
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(15))
@@ -69,6 +80,12 @@ public class SiftingIoMarketDataClient {
         if (interval == null || interval.isBlank()) {
             throw new IllegalArgumentException(
                     "Historical candle interval is required.");
+        }
+
+        if (start == null || start.isBlank()
+                || end == null || end.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Historical candle date range is required.");
         }
 
         String normalizedAssetClass =
@@ -133,12 +150,43 @@ public class SiftingIoMarketDataClient {
 
             pageNumber++;
 
+            if (pageNumber > MAX_PAGES) {
+                throw new IllegalStateException(
+                        "SiftingIO exceeded the maximum pagination page limit.");
+            }
+
             validateResponseMetadata(
                     page.meta(),
                     normalizedPair,
                     normalizedInterval,
                     pageNumber
             );
+
+            if (page.data().size() > PAGE_LIMIT) {
+                throw new IllegalStateException(
+                        "SiftingIO returned more candles than the requested page limit. "
+                                + "Page=" + pageNumber
+                                + ", candles=" + page.data().size()
+                                + ", limit=" + PAGE_LIMIT);
+            }
+
+            String nextCursor = page.meta().next_cursor();
+
+            boolean hasNextPage =
+                    nextCursor != null && !nextCursor.isBlank();
+
+            /*
+             * An empty terminal response is allowed because a valid
+             * historical date range may contain no available candles.
+             *
+             * An empty page with another cursor is rejected because
+             * it indicates suspicious or incomplete pagination.
+             */
+            if (page.data().isEmpty() && hasNextPage) {
+                throw new IllegalStateException(
+                        "SiftingIO returned an empty page with another pagination cursor. "
+                                + "Page=" + pageNumber);
+            }
 
             log.info(
                     "SiftingIO response metadata validated: symbol={}, interval={}, page={}, candleCount={}",
@@ -148,40 +196,15 @@ public class SiftingIoMarketDataClient {
                     page.data().size()
             );
 
-            // Diagnostic: inspect raw SiftingIO Gold 15M candles.
-            if (normalizedAssetClass.equals("METAL")
-                    && normalizedPair.equals("XAUUSD")
-                    && normalizedInterval.equals("15m")) {
-
-                page.data().stream()
-                        .filter(candle -> candle != null)
-                        .forEach(candle -> log.info(
-                                "RAW SIFTINGIO GOLD 15M: timestamp={}, open={}, high={}, low={}, close={}, volume={}",
-                                java.time.Instant.ofEpochMilli(candle.t()),
-                                candle.o(),
-                                candle.h(),
-                                candle.l(),
-                                candle.c(),
-                                candle.v()
-                        ));
-            }
-
             /*
-             * Metadata must pass validation before page data
-             * is accepted.
-             *
-             * Duplicate timestamp and conflicting OHLC detection
+             * Duplicate timestamp and conflicting candle detection
              * remains in MarketPriceIngestionService, which processes
              * the complete result across all pages.
              */
             allCandles.addAll(page.data());
 
             finalMeta = page.meta();
-
-            cursor = page.meta().next_cursor();
-
-            boolean hasNextPage =
-                    cursor != null && !cursor.isBlank();
+            cursor = nextCursor;
 
             log.info(
                     "SiftingIO historical page retrieved: assetClass={}, pair={}, interval={}, page={}, candles={}, hasNextPage={}",
@@ -193,9 +216,18 @@ public class SiftingIoMarketDataClient {
                     hasNextPage
             );
 
-            if (hasNextPage && !usedCursors.add(cursor)) {
-                throw new IllegalStateException(
-                        "SiftingIO returned a repeated pagination cursor.");
+            if (hasNextPage) {
+
+                if (!usedCursors.add(cursor)) {
+                    throw new IllegalStateException(
+                            "SiftingIO returned a repeated pagination cursor.");
+                }
+
+                if (pageNumber >= MAX_PAGES) {
+                    throw new IllegalStateException(
+                            "SiftingIO exceeded the maximum pagination page limit of "
+                                    + MAX_PAGES + ".");
+                }
             }
 
         } while (cursor != null && !cursor.isBlank());
@@ -341,6 +373,14 @@ public class SiftingIoMarketDataClient {
                     HttpResponse.BodyHandlers.ofByteArray()
             );
 
+            if (response.statusCode() < 200
+                    || response.statusCode() >= 300) {
+
+                throw new IllegalStateException(
+                        "SiftingIO request failed. HTTP "
+                                + response.statusCode());
+            }
+
             byte[] responseBody = response.body();
 
             if ("gzip".equalsIgnoreCase(
@@ -349,14 +389,6 @@ public class SiftingIoMarketDataClient {
                             .orElse(""))) {
 
                 responseBody = decompress(responseBody);
-            }
-
-            if (response.statusCode() < 200
-                    || response.statusCode() >= 300) {
-
-                throw new IllegalStateException(
-                        "SiftingIO request failed. HTTP "
-                                + response.statusCode());
             }
 
             return objectMapper.readValue(

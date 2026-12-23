@@ -17,6 +17,12 @@ import static org.mockito.Mockito.*;
 
 class FlipDetectionServiceTest {
 
+    private static final String STRATEGY_ID =
+            "SUPPORT_RESISTANCE_ROLE_REVERSAL";
+
+    private static final String STRATEGY_NAME =
+            "ForexPulse Support and Resistance Role Reversal";
+
     private FlipDetectionService flipDetectionService;
     private MarketAnalysisContext context;
     private TrendResult trend;
@@ -76,6 +82,8 @@ class FlipDetectionServiceTest {
         );
         assertEquals(bd("2705"), result.latestClose());
         assertEquals(resistance, result.brokenLevel());
+
+        assertStrategyMetadata(result);
         assertEquals(now, result.confirmationTime());
         assertEquals(new BigDecimal("50.00"), result.confidenceScore());
     }
@@ -109,6 +117,10 @@ class FlipDetectionServiceTest {
         );
         assertEquals(bd("2680"), result.latestClose());
         assertEquals(support, result.brokenLevel());
+
+        assertStrategyMetadata(result);
+        assertEquals(now, result.confirmationTime());
+        assertEquals(new BigDecimal("50.00"), result.confidenceScore());
     }
 
     @Test
@@ -138,27 +150,48 @@ class FlipDetectionServiceTest {
                 "ROLE_REVERSAL_DETECTED_BUT_LATEST_CLOSE_DID_NOT_HOLD_FLIPPED_LEVEL",
                 result.reason()
         );
+
+        assertStrategyMetadata(result);
+        assertNull(result.confirmationTime());
+        assertEquals(BigDecimal.ZERO, result.confidenceScore());
     }
 
     @Test
     void shouldInvalidateFlipWhenAnyLaterCandleClosesBackThroughLevel() {
+
         when(trend.latestClose()).thenReturn(bd("2695"));
+
         when(context.candlesNewestFirst()).thenReturn(List.of(
                 candle(now, "2700", "2705", "2690", "2695"),
                 candle(now.minusMinutes(15), "2701", "2708", "2699", "2705"),
                 candle(now.minusMinutes(30), "2690", "2702", "2688", "2701"),
                 candle(now.minusMinutes(45), "2688", "2698", "2685", "2690")
         ));
-        var resistance = level(SupportResistanceService.LevelType.RESISTANCE,
-                "2698", "2702", "2700");
+
+        var resistance = level(
+                SupportResistanceService.LevelType.RESISTANCE,
+                "2698", "2702", "2700"
+        );
+
         var reversal = reversal(
                 SupportResistanceService.RoleReversalDirection.RESISTANCE_TO_SUPPORT,
-                resistance, now.minusMinutes(15));
+                resistance,
+                now.minusMinutes(15)
+        );
 
-        var result = flipDetectionService.analyze(context, emptyLevels(), reversalResult(reversal));
+        var result = flipDetectionService.analyze(
+                context, emptyLevels(), reversalResult(reversal)
+        );
 
         assertFalse(result.detected());
-        assertEquals("ROLE_REVERSAL_INVALIDATED_BY_LATER_CLOSE_THROUGH_FLIPPED_LEVEL", result.reason());
+        assertEquals(
+                "ROLE_REVERSAL_INVALIDATED_BY_LATER_CLOSE_THROUGH_FLIPPED_LEVEL",
+                result.reason()
+        );
+
+        assertStrategyMetadata(result);
+        assertNull(result.confirmationTime());
+        assertEquals(BigDecimal.ZERO, result.confidenceScore());
     }
 
     @Test
@@ -181,6 +214,10 @@ class FlipDetectionServiceTest {
                 "NO_VALID_ROLE_REVERSAL_IN_AVAILABLE_CANDLE_HISTORY",
                 result.reason()
         );
+
+        assertStrategyMetadata(result);
+        assertNull(result.confirmationTime());
+        assertEquals(BigDecimal.ZERO, result.confidenceScore());
     }
 
     @Test
@@ -225,10 +262,14 @@ class FlipDetectionServiceTest {
         assertTrue(result.detected());
         assertEquals("BEARISH", result.direction());
         assertEquals(recentSupport, result.brokenLevel());
+
+        assertStrategyMetadata(result);
+        assertEquals(now, result.confirmationTime());
+        assertEquals(new BigDecimal("50.00"), result.confidenceScore());
     }
 
     @Test
-    void shouldIgnoreHistoricalReversalOutsideThreeCandleWindow() {
+    void shouldIgnoreHistoricalReversalOutsideAvailableCandleHistory() {
 
         when(trend.latestClose()).thenReturn(bd("2705"));
 
@@ -256,6 +297,10 @@ class FlipDetectionServiceTest {
                 "NO_VALID_ROLE_REVERSAL_IN_AVAILABLE_CANDLE_HISTORY",
                 result.reason()
         );
+
+        assertStrategyMetadata(result);
+        assertNull(result.confirmationTime());
+        assertEquals(BigDecimal.ZERO, result.confidenceScore());
     }
 
     @Test
@@ -271,6 +316,10 @@ class FlipDetectionServiceTest {
         assertFalse(result.detected());
         assertEquals("NEUTRAL", result.direction());
         assertEquals("LATEST_CLOSE_UNAVAILABLE", result.reason());
+
+        assertStrategyMetadata(result);
+        assertNull(result.confirmationTime());
+        assertEquals(BigDecimal.ZERO, result.confidenceScore());
     }
 
     @Test
@@ -289,6 +338,10 @@ class FlipDetectionServiceTest {
                 "SUPPORT_RESISTANCE_DATA_UNAVAILABLE",
                 result.reason()
         );
+
+        assertStrategyMetadata(result);
+        assertNull(result.confirmationTime());
+        assertEquals(BigDecimal.ZERO, result.confidenceScore());
     }
 
     @Test
@@ -300,6 +353,14 @@ class FlipDetectionServiceTest {
                         (MarketAnalysisContext) null
                 )
         );
+    }
+
+    private void assertStrategyMetadata(
+            FlipDetectionService.FlipResult result) {
+
+        assertEquals(STRATEGY_ID, result.strategyId());
+        assertEquals(STRATEGY_NAME, result.strategyName());
+        assertNotNull(result.analyzedAt());
     }
 
     private List<MarketPrice> recentCandles() {

@@ -1,9 +1,12 @@
+
 package com.getaneh.forexpulse.dto;
 
 import com.getaneh.forexpulse.entity.Forecast;
+import com.getaneh.forexpulse.entity.ForecastContributingStrategy;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.List;
 
 public record ForecastResponse(
         Long id,
@@ -22,9 +25,18 @@ public record ForecastResponse(
         BigDecimal actualPrice,
         String actualDirection,
         String evaluationResult,
-        OffsetDateTime evaluatedAt
+        OffsetDateTime evaluatedAt,
+        List<ContributingStrategyResponse> contributingStrategies
 ) {
+
     public static ForecastResponse from(Forecast forecast) {
+
+        List<ContributingStrategyResponse> strategies =
+                forecast.getContributingStrategies()
+                        .stream()
+                        .map(ContributingStrategyResponse::from)
+                        .toList();
+
         return new ForecastResponse(
                 forecast.getId(),
                 forecast.getInstrument().getId(),
@@ -42,7 +54,29 @@ public record ForecastResponse(
                 forecast.getActualPrice(),
                 forecast.getActualDirection(),
                 forecast.getEvaluationResult(),
-                forecast.getEvaluatedAt()
+                forecast.getEvaluatedAt(),
+                strategies
         );
+    }
+
+    public record ContributingStrategyResponse(
+            String strategyId,
+            String strategyName,
+            String direction,
+            BigDecimal confidenceScore,
+            OffsetDateTime confirmationTime
+    ) {
+
+        public static ContributingStrategyResponse from(
+                ForecastContributingStrategy strategy) {
+
+            return new ContributingStrategyResponse(
+                    strategy.getStrategyId(),
+                    strategy.getStrategyName(),
+                    strategy.getDirection(),
+                    strategy.getConfidenceScore(),
+                    strategy.getConfirmationTime()
+            );
+        }
     }
 }

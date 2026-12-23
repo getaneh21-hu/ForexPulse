@@ -2,21 +2,23 @@
 package com.getaneh.forexpulse.forecasting;
 
 import com.getaneh.forexpulse.analysis.ForexPulseForecastingEngine;
+import com.getaneh.forexpulse.analysis.MarketTrendService;
 import com.getaneh.forexpulse.dto.ForecastResponse;
 import com.getaneh.forexpulse.entity.Forecast;
+import com.getaneh.forexpulse.entity.ForecastContributingStrategy;
 import com.getaneh.forexpulse.entity.Instrument;
 import com.getaneh.forexpulse.marketdata.MarketSessionService;
 import com.getaneh.forexpulse.repository.ForecastRepository;
 import com.getaneh.forexpulse.repository.InstrumentRepository;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.DayOfWeek;
-import java.time.Instant;
-import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
@@ -47,17 +49,20 @@ public class ForecastingService {
     private static final int MAX_BOUNDARY_SEARCH_STEPS = 7 * 24 * 4;
 
     private final ForexPulseForecastingEngine forecastingEngine;
+    private final MarketTrendService marketTrendService;
     private final InstrumentRepository instrumentRepository;
     private final ForecastRepository forecastRepository;
     private final MarketSessionService marketSessionService;
 
     public ForecastingService(
             ForexPulseForecastingEngine forecastingEngine,
+            MarketTrendService marketTrendService,
             InstrumentRepository instrumentRepository,
             ForecastRepository forecastRepository,
             MarketSessionService marketSessionService) {
 
         this.forecastingEngine = forecastingEngine;
+        this.marketTrendService = marketTrendService;
         this.instrumentRepository = instrumentRepository;
         this.forecastRepository = forecastRepository;
         this.marketSessionService = marketSessionService;
@@ -106,29 +111,42 @@ public class ForecastingService {
                 .orElseThrow(() -> new IllegalArgumentException(
                         "Instrument not found: " + normalizedSymbol));
 
+        /*
+         * Retrieve the latest valid completed candle without
+         * running the forecasting engine or strategy detectors.
+         */
+        OffsetDateTime sourceCandleTime =
+                marketTrendService.getLatestValidCompletedCandleTime(
+                        normalizedSymbol,
+                        normalizedTimeframe
+                );
+
+        /*
+         * Return the persisted forecast if this exact candle
+         * has already been forecast.
+         */
+        Forecast existingForecast =
+                forecastRepository
+                        .findFirstByInstrumentAndTimeframeAndSourceCandleTime(
+                                instrument,
+                                normalizedTimeframe,
+                                sourceCandleTime
+                        )
+                        .orElse(null);
+
+        if (existingForecast != null) {
+            return ForecastResponse.from(existingForecast);
+        }
+
         OffsetDateTime targetTime =
                 calculateTargetTime(
                         generatedAt,
                         normalizedTimeframe
                 );
 
-        if (alreadyGenerated(
-                instrument,
-                normalizedTimeframe,
-                generatedAt,
-                targetTime)) {
-
-            Forecast existingForecast =
-                    forecastRepository
-                            .findFirstByInstrumentAndTimeframeOrderByGeneratedAtDesc(
-                                    instrument,
-                                    normalizedTimeframe
-                            )
-                            .orElseThrow();
-
-            return ForecastResponse.from(existingForecast);
-        }
-
+        /*
+         * Run full price-action analysis only for a new candle.
+         */
         ForexPulseForecastingEngine.TimeframeForecast analysis =
                 forecastingEngine.analyzeTimeframe(
                         normalizedSymbol,
@@ -137,10 +155,29 @@ public class ForecastingService {
 
         if (analysis == null
                 || analysis.marketTrend() == null
-                || analysis.marketTrend().latestClose() == null) {
+                || analysis.marketTrend().latestClose() == null
+                || analysis.marketTrend().latestCandleTime() == null) {
 
             throw new IllegalStateException(
-                    "Price-action analysis did not return a valid market price.");
+                    "Price-action analysis did not return a valid "
+                            + "market price and source candle timestamp.");
+        }
+
+        /*
+         * Prevent saving a forecast if market data changed
+         * between the initial timestamp lookup and analysis.
+         */
+        OffsetDateTime analyzedCandleTime =
+                analysis.marketTrend().latestCandleTime();
+
+        if (!sourceCandleTime.toInstant().equals(
+                analyzedCandleTime.toInstant())) {
+
+            throw new IllegalStateException(
+                    "Market data changed during forecast generation. "
+                    + "Expected candle: " + sourceCandleTime
+                    + ", analyzed candle: " + analyzedCandleTime
+                    + ". Retry forecast generation.");
         }
 
         BigDecimal currentPrice =
@@ -162,19 +199,20 @@ public class ForecastingService {
         if (!DIRECTIONS.contains(direction)) {
             direction = "NEUTRAL";
         }
-// This is heuristic strategy confidence, not win probability.
-BigDecimal confidenceScore =
-        analysis.confidencePercentage();
 
-if (confidenceScore == null
-        || confidenceScore.compareTo(BigDecimal.ZERO) < 0
-        || confidenceScore.compareTo(new BigDecimal("100")) > 0) {
+        // This is heuristic strategy confidence, not win probability.
+        BigDecimal confidenceScore =
+                analysis.confidencePercentage();
 
-    throw new IllegalStateException(
-            "Forecast confidence is missing or invalid for "
-                    + normalizedSymbol + " " + normalizedTimeframe
-    );
-}
+        if (confidenceScore == null
+                || confidenceScore.compareTo(BigDecimal.ZERO) < 0
+                || confidenceScore.compareTo(new BigDecimal("100")) > 0) {
+
+            throw new IllegalStateException(
+                    "Forecast confidence is missing or invalid for "
+                            + normalizedSymbol + " " + normalizedTimeframe
+            );
+        }
 
         // Individual timeframe forecasts must always remain WAIT.
         String signal = determineIndividualSignal(
@@ -189,6 +227,8 @@ if (confidenceScore == null
 
         forecast.setInstrument(instrument);
         forecast.setTimeframe(normalizedTimeframe);
+
+        forecast.setSourceCandleTime(sourceCandleTime);
 
         forecast.setReferencePrice(currentPrice);
         forecast.setPredictedPrice(predictedPrice);
@@ -206,10 +246,73 @@ if (confidenceScore == null
         forecast.setGeneratedAt(generatedAt);
         forecast.setTargetTime(targetTime);
 
-        Forecast savedForecast =
-                forecastRepository.save(forecast);
+        if (analysis.contributingStrategies() != null) {
+            for (ForexPulseForecastingEngine.ContributingStrategy strategy
+                    : analysis.contributingStrategies()) {
 
-        return ForecastResponse.from(savedForecast);
+                validateContributingStrategy(strategy);
+
+                forecast.addContributingStrategy(
+                        new ForecastContributingStrategy(
+                                strategy.strategyId(),
+                                strategy.strategyName(),
+                                strategy.direction(),
+                                strategy.confidenceScore(),
+                                strategy.confirmationTime()
+                        )
+                );
+            }
+        }
+
+        try {
+            Forecast savedForecast =
+                    forecastRepository.saveAndFlush(forecast);
+
+            return ForecastResponse.from(savedForecast);
+
+        } catch (DataIntegrityViolationException exception) {
+
+            /*
+             * The database unique index is the final protection
+             * against simultaneous duplicate forecast inserts.
+             */
+            Forecast concurrentForecast =
+                    forecastRepository
+                            .findFirstByInstrumentAndTimeframeAndSourceCandleTime(
+                                    instrument,
+                                    normalizedTimeframe,
+                                    sourceCandleTime
+                            )
+                            .orElse(null);
+
+            if (concurrentForecast != null) {
+                return ForecastResponse.from(concurrentForecast);
+            }
+
+            throw exception;
+        }
+    }
+
+    private void validateContributingStrategy(
+            ForexPulseForecastingEngine.ContributingStrategy strategy) {
+
+        if (strategy == null
+                || strategy.strategyId() == null
+                || strategy.strategyId().isBlank()
+                || strategy.strategyName() == null
+                || strategy.strategyName().isBlank()
+                || strategy.confirmationTime() == null
+                || strategy.confidenceScore() == null
+                || strategy.confidenceScore().compareTo(
+                        BigDecimal.ZERO) <= 0
+                || strategy.confidenceScore().compareTo(
+                        new BigDecimal("100")) > 0
+                || (!"BULLISH".equals(strategy.direction())
+                && !"BEARISH".equals(strategy.direction()))) {
+
+            throw new IllegalStateException(
+                    "A contributing strategy contains missing or invalid evidence metadata.");
+        }
     }
 
     private String determineIndividualSignal(
@@ -217,58 +320,6 @@ if (confidenceScore == null
             BigDecimal confidenceScore) {
 
         return "WAIT";
-    }
-
-    private boolean alreadyGenerated(
-            Instrument instrument,
-            String timeframe,
-            OffsetDateTime generatedAt,
-            OffsetDateTime targetTime) {
-
-        if ("1D".equals(timeframe)) {
-
-            return forecastRepository
-                    .findFirstByInstrumentAndTimeframeOrderByGeneratedAtDesc(
-                            instrument,
-                            timeframe
-                    )
-                    .map(existing ->
-                            targetTime.equals(existing.getTargetTime()))
-                    .orElse(false);
-        }
-
-        long intervalSeconds =
-                getGenerationIntervalSeconds(timeframe);
-
-        long epochSeconds = generatedAt.toEpochSecond();
-
-        long slotStartSeconds =
-                Math.floorDiv(epochSeconds, intervalSeconds)
-                        * intervalSeconds;
-
-        OffsetDateTime slotStart =
-                Instant.ofEpochSecond(slotStartSeconds)
-                        .atOffset(ZoneOffset.UTC);
-
-        return forecastRepository
-                .existsByInstrumentAndTimeframeAndGeneratedAtBetween(
-                        instrument,
-                        timeframe,
-                        slotStart,
-                        generatedAt
-                );
-    }
-
-    private long getGenerationIntervalSeconds(String timeframe) {
-
-        return switch (timeframe) {
-            case "15M" -> FIFTEEN_MINUTES;
-            case "1H" -> ONE_HOUR;
-            case "4H" -> FOUR_HOURS;
-
-            default -> throw new IllegalArgumentException(
-                    "Unsupported intraday timeframe: " + timeframe);
-        };
     }
 
     private OffsetDateTime calculateTargetTime(
@@ -305,7 +356,7 @@ if (confidenceScore == null
                         * intervalSeconds;
 
         OffsetDateTime candidate =
-                Instant.ofEpochSecond(nextBoundary)
+                java.time.Instant.ofEpochSecond(nextBoundary)
                         .atOffset(ZoneOffset.UTC);
 
         for (int i = 0; i < MAX_BOUNDARY_SEARCH_STEPS; i++) {

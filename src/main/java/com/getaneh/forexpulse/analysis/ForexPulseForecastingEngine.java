@@ -199,15 +199,39 @@ public class ForexPulseForecastingEngine {
             FakeoutDetectionService.FakeoutResult fakeout) {
 
         List<DetectorEvidence> validEvidence = new ArrayList<>();
-        addDetectorEvidence(validEvidence, isConfirmedFlip(flip),
+
+        addDetectorEvidence(
+                validEvidence,
+                isConfirmedFlip(flip),
+                flip == null ? null : flip.strategyId(),
+                flip == null ? null : flip.strategyName(),
                 flip == null ? null : flip.direction(),
-                flip == null ? null : flip.confidenceScore(), "CONFIRMED_FLIP");
-        addDetectorEvidence(validEvidence, isConfirmedShift(shift),
+                flip == null ? null : flip.confidenceScore(),
+                flip == null ? null : flip.confirmationTime(),
+                "CONFIRMED_FLIP"
+        );
+
+        addDetectorEvidence(
+                validEvidence,
+                isConfirmedShift(shift),
+                shift == null ? null : shift.strategyId(),
+                shift == null ? null : shift.strategyName(),
                 shift == null ? null : shift.direction(),
-                shift == null ? null : shift.confidenceScore(), "CONFIRMED_SHIFT");
-        addDetectorEvidence(validEvidence, isConfirmedFakeout(fakeout),
+                shift == null ? null : shift.confidenceScore(),
+                shift == null ? null : shift.confirmationTime(),
+                "CONFIRMED_SHIFT"
+        );
+
+        addDetectorEvidence(
+                validEvidence,
+                isConfirmedFakeout(fakeout),
+                fakeout == null ? null : fakeout.strategyId(),
+                fakeout == null ? null : fakeout.strategyName(),
                 fakeout == null ? null : fakeout.direction(),
-                fakeout == null ? null : fakeout.confidenceScore(), "CONFIRMED_FAKEOUT");
+                fakeout == null ? null : fakeout.confidenceScore(),
+                fakeout == null ? null : fakeout.confirmationTime(),
+                "CONFIRMED_FAKEOUT"
+        );
 
         List<String> evidenceNames = validEvidence.stream()
                 .map(DetectorEvidence::name)
@@ -215,73 +239,145 @@ public class ForexPulseForecastingEngine {
 
         boolean hasUp = validEvidence.stream()
                 .anyMatch(item -> "UP".equals(item.direction()));
+
         boolean hasDown = validEvidence.stream()
                 .anyMatch(item -> "DOWN".equals(item.direction()));
 
         if (hasUp && hasDown) {
-            return new Strategy2Decision("MIXED", "MIXED", false,
-                    evidenceNames, "STRATEGY_2_HAS_CONFLICTING_CONFIRMED_DETECTORS",
-                    BigDecimal.ZERO);
+            return new Strategy2Decision(
+                    "MIXED",
+                    "MIXED",
+                    false,
+                    evidenceNames,
+                    "STRATEGY_2_HAS_CONFLICTING_CONFIRMED_DETECTORS",
+                    BigDecimal.ZERO,
+                    List.of()
+            );
         }
 
         if (validEvidence.isEmpty()) {
-            return new Strategy2Decision("WAITING", "NEUTRAL", false,
-                    List.of(), "NO_CONFIRMED_STRATEGY_2_EVIDENCE", BigDecimal.ZERO);
+            return new Strategy2Decision(
+                    "WAITING",
+                    "NEUTRAL",
+                    false,
+                    List.of(),
+                    "NO_CONFIRMED_STRATEGY_2_EVIDENCE",
+                    BigDecimal.ZERO,
+                    List.of()
+            );
         }
 
         String direction = hasUp ? "UP" : "DOWN";
+
         BigDecimal confidence = validEvidence.stream()
                 .filter(item -> direction.equals(item.direction()))
                 .map(DetectorEvidence::confidence)
                 .max(BigDecimal::compareTo)
                 .orElse(BigDecimal.ZERO);
 
-        String status = confidence.compareTo(MINIMUM_PAIRED_CONFIDENCE) >= 0
-                ? "CONFIRMED" : "PROVISIONAL";
+        String status =
+                confidence.compareTo(MINIMUM_PAIRED_CONFIDENCE) >= 0
+                        ? "CONFIRMED"
+                        : "PROVISIONAL";
+
         String reason = "CONFIRMED".equals(status)
                 ? "HIGHEST_INDEPENDENT_DETECTOR_CONFIDENCE_AT_OR_ABOVE_70"
                 : "HIGHEST_INDEPENDENT_DETECTOR_CONFIDENCE_BELOW_70";
 
-        return new Strategy2Decision(status, direction, false,
-                evidenceNames, reason, confidence);
+        List<ContributingStrategy> contributingStrategies =
+                validEvidence.stream()
+                        .filter(item ->
+                                direction.equals(item.direction()))
+                        .map(DetectorEvidence::toContributingStrategy)
+                        .toList();
+
+        return new Strategy2Decision(
+                status,
+                direction,
+                false,
+                evidenceNames,
+                reason,
+                confidence,
+                contributingStrategies
+        );
     }
 
     private void addDetectorEvidence(
             List<DetectorEvidence> evidence,
             boolean confirmed,
+            String strategyId,
+            String strategyName,
             String rawDirection,
             BigDecimal rawConfidence,
+            OffsetDateTime confirmationTime,
             String name) {
 
         if (!confirmed) {
             return;
         }
 
-        String direction = normalizeEvidenceDirection(rawDirection);
-        if (direction == null || rawConfidence == null
-                || rawConfidence.compareTo(BigDecimal.ZERO) <= 0
-                || rawConfidence.compareTo(new BigDecimal("100")) > 0) {
-            return;
+        if (strategyId == null || strategyId.isBlank()
+                || strategyName == null || strategyName.isBlank()
+                || confirmationTime == null) {
+
+            throw new IllegalStateException(
+                    "Confirmed detector " + name
+                            + " has incomplete strategy metadata."
+            );
         }
 
-        evidence.add(new DetectorEvidence(name, direction, rawConfidence));
+        String direction = normalizeEvidenceDirection(rawDirection);
+
+        if (direction == null
+                || rawConfidence == null
+                || rawConfidence.compareTo(BigDecimal.ZERO) <= 0
+                || rawConfidence.compareTo(new BigDecimal("100")) > 0) {
+
+            throw new IllegalStateException(
+                    "Confirmed detector " + name
+                            + " has invalid direction or confidence."
+            );
+        }
+
+        evidence.add(new DetectorEvidence(
+                name,
+                strategyId,
+                strategyName,
+                direction,
+                displayDirection(direction),
+                rawConfidence,
+                confirmationTime
+        ));
     }
 
-    private boolean isConfirmedFlip(FlipDetectionService.FlipResult flip) {
-        return flip != null && flip.detected()
+    private boolean isConfirmedFlip(
+            FlipDetectionService.FlipResult flip) {
+
+        return flip != null
+                && flip.detected()
                 && CONFIRMED_FLIP.equals(flip.reason());
     }
 
-    private boolean isConfirmedShift(ShiftDetectionService.ShiftResult shift) {
-        if (shift == null || !shift.detected()) return false;
+    private boolean isConfirmedShift(
+            ShiftDetectionService.ShiftResult shift) {
+
+        if (shift == null || !shift.detected()) {
+            return false;
+        }
+
         return (CONFIRMED_SHIFT.equals(shift.reason())
                 && "BULLISH".equalsIgnoreCase(shift.direction()))
                 || (CONFIRMED_BEARISH_SHIFT.equals(shift.reason())
                 && "BEARISH".equalsIgnoreCase(shift.direction()));
     }
 
-    private boolean isConfirmedFakeout(FakeoutDetectionService.FakeoutResult fakeout) {
-        if (fakeout == null || !fakeout.detected()) return false;
+    private boolean isConfirmedFakeout(
+            FakeoutDetectionService.FakeoutResult fakeout) {
+
+        if (fakeout == null || !fakeout.detected()) {
+            return false;
+        }
+
         return (CONFIRMED_BULLISH_FAKEOUT.equals(fakeout.reason())
                 && "BULLISH".equalsIgnoreCase(fakeout.direction()))
                 || (CONFIRMED_BEARISH_FAKEOUT.equals(fakeout.reason())
@@ -289,7 +385,11 @@ public class ForexPulseForecastingEngine {
     }
 
     private String normalizeEvidenceDirection(String direction) {
-        if (direction == null || direction.isBlank()) return null;
+
+        if (direction == null || direction.isBlank()) {
+            return null;
+        }
+
         return switch (direction.trim().toUpperCase(Locale.ROOT)) {
             case "BULLISH", "UP" -> "UP";
             case "BEARISH", "DOWN" -> "DOWN";
@@ -297,7 +397,29 @@ public class ForexPulseForecastingEngine {
         };
     }
 
-    private record DetectorEvidence(String name, String direction, BigDecimal confidence) {}
+    private String displayDirection(String direction) {
+        return "UP".equals(direction) ? "BULLISH" : "BEARISH";
+    }
+
+    private record DetectorEvidence(
+            String name,
+            String strategyId,
+            String strategyName,
+            String direction,
+            String displayDirection,
+            BigDecimal confidence,
+            OffsetDateTime confirmationTime) {
+
+        private ContributingStrategy toContributingStrategy() {
+            return new ContributingStrategy(
+                    strategyId,
+                    strategyName,
+                    displayDirection,
+                    confidence,
+                    confirmationTime
+            );
+        }
+    }
 
     private String normalizeSymbol(String symbol) {
 
@@ -409,14 +531,44 @@ public class ForexPulseForecastingEngine {
         );
     }
 
+    public record ContributingStrategy(
+            String strategyId,
+            String strategyName,
+            String direction,
+            BigDecimal confidenceScore,
+            OffsetDateTime confirmationTime
+    ) {}
+
     public record Strategy2Decision(
             String status,
             String direction,
             boolean confirmsStrategy1,
             List<String> confirmedEvidence,
             String reason,
-            BigDecimal confidencePercentage
-    ) {}
+            BigDecimal confidencePercentage,
+            List<ContributingStrategy> contributingStrategies
+    ) {
+
+        // Compatibility constructor for existing callers.
+        public Strategy2Decision(
+                String status,
+                String direction,
+                boolean confirmsStrategy1,
+                List<String> confirmedEvidence,
+                String reason,
+                BigDecimal confidencePercentage) {
+
+            this(
+                    status,
+                    direction,
+                    confirmsStrategy1,
+                    confirmedEvidence,
+                    reason,
+                    confidencePercentage,
+                    List.of()
+            );
+        }
+    }
 
     public record TimeframeForecast(
             String symbol,
@@ -437,6 +589,12 @@ public class ForexPulseForecastingEngine {
             return strategy2Decision == null
                     ? BigDecimal.ZERO
                     : strategy2Decision.confidencePercentage();
+        }
+
+        public List<ContributingStrategy> contributingStrategies() {
+            return strategy2Decision == null
+                    ? List.of()
+                    : strategy2Decision.contributingStrategies();
         }
     }
 

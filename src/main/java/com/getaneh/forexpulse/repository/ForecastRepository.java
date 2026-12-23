@@ -27,6 +27,19 @@ public interface ForecastRepository extends JpaRepository<Forecast, Long> {
             OffsetDateTime end
     );
 
+    Optional<Forecast> findFirstByInstrumentAndTimeframeAndSourceCandleTime(
+        Instrument instrument,
+        String timeframe,
+        OffsetDateTime sourceCandleTime
+);
+
+    // Prevent duplicate forecasts for the same completed market candle.
+    boolean existsByInstrumentAndTimeframeAndSourceCandleTime(
+            Instrument instrument,
+            String timeframe,
+            OffsetDateTime sourceCandleTime
+    );
+
     List<Forecast> findByInstrumentAndEvaluatedAtIsNullAndTargetTimeLessThanEqualAndReferencePriceIsNotNullOrderByTargetTimeAsc(
             Instrument instrument,
             OffsetDateTime now

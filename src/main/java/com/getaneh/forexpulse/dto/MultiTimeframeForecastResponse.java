@@ -1,3 +1,4 @@
+
 package com.getaneh.forexpulse.dto;
 
 import com.getaneh.forexpulse.analysis.ForexPulseForecastingEngine;
@@ -60,7 +61,9 @@ public record MultiTimeframeForecastResponse(
             String strategy2Direction,
             boolean confirmsStrategy1,
             List<String> confirmedEvidence,
-            String strategy2Reason
+            String strategy2Reason,
+            List<ForexPulseForecastingEngine.ContributingStrategy>
+                    contributingStrategies
     ) {
 
         public static TimeframeSummary from(
@@ -76,10 +79,9 @@ public record MultiTimeframeForecastResponse(
                     decision.direction(),
                     decision.confirmsStrategy1(),
                     decision.confirmedEvidence(),
-                    decision.reason()
+                    decision.reason(),
+                    forecast.contributingStrategies()
             );
         }
     }
-
-    
 }

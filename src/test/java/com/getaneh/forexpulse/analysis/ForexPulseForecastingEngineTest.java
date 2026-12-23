@@ -36,6 +36,24 @@ class ForexPulseForecastingEngineTest {
     private static final String FAKEOUT_DOWN =
             "BEARISH_FAKEOUT_CONFIRMED_AFTER_BUY_SIDE_SWEEP_AND_RECLAIM";
 
+    private static final String FLIP_ID =
+            "SUPPORT_RESISTANCE_ROLE_REVERSAL";
+
+    private static final String FLIP_NAME =
+            "ForexPulse Support and Resistance Role Reversal";
+
+    private static final String SHIFT_ID =
+            "SUPPORT_RESISTANCE_STRUCTURAL_SHIFT";
+
+    private static final String SHIFT_NAME =
+            "ForexPulse Support and Resistance Structural Shift";
+
+    private static final String FAKEOUT_ID =
+            "LIQUIDITY_SWEEP_RECLAIM";
+
+    private static final String FAKEOUT_NAME =
+            "ForexPulse Liquidity Sweep and Reclaim";
+
     @BeforeEach
     void setUp() throws Exception {
 
@@ -91,8 +109,11 @@ class ForexPulseForecastingEngineTest {
                 true,
                 direction,
                 reason,
+                FLIP_ID,
+                FLIP_NAME,
                 null,
                 BigDecimal.ONE,
+                OffsetDateTime.now(),
                 OffsetDateTime.now(),
                 new BigDecimal(confidence)
         );
@@ -110,7 +131,10 @@ class ForexPulseForecastingEngineTest {
                 true,
                 direction,
                 reason,
+                SHIFT_ID,
+                SHIFT_NAME,
                 BigDecimal.ONE,
+                OffsetDateTime.now(),
                 OffsetDateTime.now(),
                 new BigDecimal(confidence)
         );
@@ -128,7 +152,12 @@ class ForexPulseForecastingEngineTest {
                 true,
                 direction,
                 reason,
+                FAKEOUT_ID,
+                FAKEOUT_NAME,
                 BigDecimal.ONE,
+                BigDecimal.ONE,
+                BigDecimal.ONE,
+                OffsetDateTime.now(),
                 OffsetDateTime.now(),
                 new BigDecimal(confidence)
         );
@@ -183,6 +212,7 @@ class ForexPulseForecastingEngineTest {
         assertEquals("WAITING", result.status());
         assertEquals("NEUTRAL", result.direction());
         assertEquals(BigDecimal.ZERO, result.confidencePercentage());
+        assertTrue(result.contributingStrategies().isEmpty());
     }
 
     @Test
@@ -193,6 +223,14 @@ class ForexPulseForecastingEngineTest {
         assertEquals("PROVISIONAL", result.status());
         assertEquals("UP", result.direction());
         assertEquals(new BigDecimal("50.00"), result.confidencePercentage());
+
+        assertEquals(1, result.contributingStrategies().size());
+        assertEquals(FLIP_ID,
+                result.contributingStrategies().get(0).strategyId());
+        assertEquals(FLIP_NAME,
+                result.contributingStrategies().get(0).strategyName());
+        assertEquals("BULLISH",
+                result.contributingStrategies().get(0).direction());
     }
 
     @Test
@@ -208,6 +246,7 @@ class ForexPulseForecastingEngineTest {
         assertEquals("DOWN", result.direction());
         assertEquals(new BigDecimal("50.00"), result.confidencePercentage());
         assertEquals(2, result.confirmedEvidence().size());
+        assertEquals(2, result.contributingStrategies().size());
     }
 
     @Test
@@ -220,6 +259,7 @@ class ForexPulseForecastingEngineTest {
         );
 
         assertEquals(new BigDecimal("70.00"), result.confidencePercentage());
+        assertEquals(2, result.contributingStrategies().size());
     }
 
     @Test
@@ -245,6 +285,7 @@ class ForexPulseForecastingEngineTest {
 
         assertEquals(new BigDecimal("50.00"), result.confidencePercentage());
         assertEquals(3, result.confirmedEvidence().size());
+        assertEquals(3, result.contributingStrategies().size());
     }
 
     @Test
@@ -257,6 +298,7 @@ class ForexPulseForecastingEngineTest {
         );
 
         assertEquals(new BigDecimal("80.00"), result.confidencePercentage());
+        assertEquals(2, result.contributingStrategies().size());
     }
 
     @Test
@@ -271,6 +313,7 @@ class ForexPulseForecastingEngineTest {
         assertEquals("MIXED", result.status());
         assertEquals("MIXED", result.direction());
         assertEquals(BigDecimal.ZERO, result.confidencePercentage());
+        assertTrue(result.contributingStrategies().isEmpty());
     }
 
     @Test
@@ -284,6 +327,10 @@ class ForexPulseForecastingEngineTest {
 
         assertEquals(new BigDecimal("50.00"), result.confidencePercentage());
         assertEquals(List.of("CONFIRMED_SHIFT"), result.confirmedEvidence());
+
+        assertEquals(1, result.contributingStrategies().size());
+        assertEquals(SHIFT_ID,
+                result.contributingStrategies().get(0).strategyId());
     }
 
     @Test
