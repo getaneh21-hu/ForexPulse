@@ -4,18 +4,17 @@ package com.getaneh.forexpulse.forecasting;
 import com.getaneh.forexpulse.analysis.ForexPulseForecastingEngine;
 import com.getaneh.forexpulse.analysis.ForexPulseForecastingEngine.ForecastPair;
 import com.getaneh.forexpulse.analysis.ForexPulseForecastingEngine.MultiTimeframeForecast;
+import com.getaneh.forexpulse.analysis.ForexPulseForecastingEngine.TimeframeForecast;
 import com.getaneh.forexpulse.entity.Instrument;
 import com.getaneh.forexpulse.exception.ResourceNotFoundException;
 import com.getaneh.forexpulse.repository.InstrumentRepository;
 
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.Locale;
 
 @Service
-@Transactional(readOnly = true)
 public class MultiTimeframeForecastingService {
 
     private final ForexPulseForecastingEngine forecastingEngine;
@@ -46,9 +45,15 @@ public class MultiTimeframeForecastingService {
                         "Instrument not found: " + normalizedSymbol
                 ));
 
-        // Use the central engine as the single analysis source.
+        // Each timeframe is analyzed independently by the central engine.
         MultiTimeframeForecast analysis =
                 forecastingEngine.analyze(instrument.getSymbol());
+
+        if (analysis == null) {
+            throw new IllegalStateException(
+                    "Multi-timeframe forecasting engine returned no result."
+            );
+        }
 
         StrategyResult shortTerm =
                 mapStrategy(analysis.shortTerm());
@@ -72,45 +77,52 @@ public class MultiTimeframeForecastingService {
     /**
      * Maps the central engine's paired strategy result.
      *
-     * The engine is responsible for deciding BUY, SELL or WAIT.
-     * This service must never override that decision.
+     * An unavailable timeframe remains UNAVAILABLE.
+     * It must never be converted into a genuine NEUTRAL result.
      *
-     * Heuristic confidence is exposed separately from probability.
+     * This service does not override BUY, SELL or WAIT.
      */
     private StrategyResult mapStrategy(ForecastPair pair) {
 
-        if (pair == null
-                || pair.firstTimeframe() == null
-                || pair.secondTimeframe() == null) {
-
+        if (pair == null) {
             throw new IllegalStateException(
-                    "Multi-timeframe analysis returned incomplete results."
+                    "Multi-timeframe analysis returned a missing strategy pair."
             );
         }
+
+        TimeframeForecast first = pair.firstTimeframe();
+        TimeframeForecast second = pair.secondTimeframe();
+
+        if (first == null || second == null) {
+            throw new IllegalStateException(
+                    "Multi-timeframe analysis returned incomplete timeframe results."
+            );
+        }
+
+        boolean firstAvailable = first.available();
+        boolean secondAvailable = second.available();
 
         BigDecimal probability = pair.probability();
 
         BigDecimal confidenceScore =
                 pair.confidencePercentage();
 
-        // Preserve the decision made by the central engine.
         String signal = normalizeSignal(pair.signal());
 
         return new StrategyResult(
                 pair.strategy(),
-                pair.firstTimeframe().timeframe(),
-                normalizeDirection(
-                        pair.firstTimeframe().predictedDirection()
-                ),
-                pair.secondTimeframe().timeframe(),
-                normalizeDirection(
-                        pair.secondTimeframe().predictedDirection()
-                ),
+                first.timeframe(),
+                normalizeDirection(first.predictedDirection()),
+                second.timeframe(),
+                normalizeDirection(second.predictedDirection()),
                 pair.directionAgreement(),
                 normalizeDirection(pair.predictedDirection()),
                 confidenceScore,
                 probability,
-                signal
+                signal,
+                firstAvailable,
+                secondAvailable,
+                pair.reason()
         );
     }
 
@@ -139,6 +151,16 @@ public class MultiTimeframeForecastingService {
             return "LONG_TERM_CONFIRMED_SHORT_TERM_WAIT";
         }
 
+        boolean anyUnavailable =
+                !shortTerm.firstTimeframeAvailable()
+                        || !shortTerm.secondTimeframeAvailable()
+                        || !longTerm.firstTimeframeAvailable()
+                        || !longTerm.secondTimeframeAvailable();
+
+        if (anyUnavailable) {
+            return "ONE_OR_MORE_TIMEFRAMES_UNAVAILABLE";
+        }
+
         if (shortTerm.agreement() || longTerm.agreement()) {
             return "TIMEFRAME_DIRECTIONS_AGREE_BUT_CONFIDENCE_BELOW_70";
         }
@@ -163,6 +185,13 @@ public class MultiTimeframeForecastingService {
         };
     }
 
+    /**
+     * Preserves MIXED as a distinct direction.
+     *
+     * BULLISH and UP are normalized to UP.
+     * BEARISH and DOWN are normalized to DOWN.
+     * MIXED, NEUTRAL and UNAVAILABLE remain distinct.
+     */
     private String normalizeDirection(String direction) {
 
         if (direction == null) {
@@ -172,6 +201,9 @@ public class MultiTimeframeForecastingService {
         return switch (direction.trim().toUpperCase(Locale.ROOT)) {
             case "BULLISH", "UP" -> "UP";
             case "BEARISH", "DOWN" -> "DOWN";
+            case "MIXED" -> "MIXED";
+            case "NEUTRAL" -> "NEUTRAL";
+            case "UNAVAILABLE" -> "UNAVAILABLE";
             default -> "NEUTRAL";
         };
     }
@@ -186,7 +218,10 @@ public class MultiTimeframeForecastingService {
             String direction,
             BigDecimal confidenceScore,
             BigDecimal probability,
-            String signal
+            String signal,
+            boolean firstTimeframeAvailable,
+            boolean secondTimeframeAvailable,
+            String reason
     ) {}
 
     public record MultiTimeframeResult(

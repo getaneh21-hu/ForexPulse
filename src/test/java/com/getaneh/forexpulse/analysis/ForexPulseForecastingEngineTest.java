@@ -11,15 +11,24 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 class ForexPulseForecastingEngineTest {
 
     private ForexPulseForecastingEngine engine;
+    private MarketTrendService marketTrendService;
+
     private Method evaluateStrategy2;
     private Method combine;
+    private Method unavailableTimeframe;
 
     private static final String FLIP =
             "ROLE_REVERSAL_CONFIRMED_AND_LATEST_CLOSE_HOLDS_FLIPPED_LEVEL";
@@ -57,8 +66,10 @@ class ForexPulseForecastingEngineTest {
     @BeforeEach
     void setUp() throws Exception {
 
+        marketTrendService = mock(MarketTrendService.class);
+
         engine = new ForexPulseForecastingEngine(
-                mock(MarketTrendService.class),
+                marketTrendService,
                 mock(SupportResistanceService.class),
                 mock(LiquidityAnalysisService.class),
                 mock(PullbackAnalysisService.class),
@@ -85,6 +96,16 @@ class ForexPulseForecastingEngineTest {
         );
 
         combine.setAccessible(true);
+
+        unavailableTimeframe =
+                ForexPulseForecastingEngine.class.getDeclaredMethod(
+                        "unavailableTimeframe",
+                        String.class,
+                        String.class,
+                        String.class
+                );
+
+        unavailableTimeframe.setAccessible(true);
     }
 
     private ForexPulseForecastingEngine.Strategy2Decision evaluate(
@@ -194,6 +215,19 @@ class ForexPulseForecastingEngineTest {
         );
     }
 
+    private ForexPulseForecastingEngine.TimeframeForecast unavailable(
+            String timeframe
+    ) throws Exception {
+
+        return (ForexPulseForecastingEngine.TimeframeForecast)
+                unavailableTimeframe.invoke(
+                        engine,
+                        "XAU/USD",
+                        timeframe,
+                        "TIMEFRAME_MARKET_DATA_UNAVAILABLE"
+                );
+    }
+
     private ForexPulseForecastingEngine.ForecastPair combineTimeframes(
             String strategy,
             ForexPulseForecastingEngine.TimeframeForecast first,
@@ -203,6 +237,10 @@ class ForexPulseForecastingEngineTest {
         return (ForexPulseForecastingEngine.ForecastPair)
                 combine.invoke(engine, strategy, first, second);
     }
+
+    // ---------------------------------------------------------
+    // Existing Strategy 2 tests
+    // ---------------------------------------------------------
 
     @Test
     void noValidDetectorEvidenceProducesZero() throws Exception {
@@ -333,6 +371,10 @@ class ForexPulseForecastingEngineTest {
                 result.contributingStrategies().get(0).strategyId());
     }
 
+    // ---------------------------------------------------------
+    // Existing timeframe combination tests
+    // ---------------------------------------------------------
+
     @Test
     void agreeingUpDirectionsAtSeventyProduceBuy() throws Exception {
 
@@ -419,5 +461,181 @@ class ForexPulseForecastingEngineTest {
 
         assertEquals(new BigDecimal("80.00"), result.confidencePercentage());
         assertEquals("SELL", result.signal());
+    }
+
+    // ---------------------------------------------------------
+    // Independent timeframe availability tests
+    // ---------------------------------------------------------
+
+    @Test
+    void unavailableTimeframeIsNotTreatedAsNeutral() throws Exception {
+
+        var result = unavailable("15M");
+
+        assertNotNull(result);
+        assertFalse(result.available());
+        assertEquals("15M", result.timeframe());
+        assertEquals("UNAVAILABLE", result.predictedDirection());
+        assertEquals("UNAVAILABLE", result.strategy2Decision().status());
+        assertEquals("UNAVAILABLE", result.strategy2Decision().direction());
+        assertEquals(
+                "TIMEFRAME_MARKET_DATA_UNAVAILABLE",
+                result.strategy2Decision().reason()
+        );
+        assertEquals(BigDecimal.ZERO, result.confidencePercentage());
+    }
+
+    @Test
+    void unavailableFirstTimeframeMakesPairWait() throws Exception {
+
+        var result = combineTimeframes(
+                "SHORT_TERM",
+                unavailable("15M"),
+                timeframe("4H", "UP", "85.00")
+        );
+
+        assertFalse(result.directionAgreement());
+        assertEquals("WAIT", result.signal());
+        assertEquals("NEUTRAL", result.predictedDirection());
+        assertEquals("TIMEFRAME_DATA_UNAVAILABLE", result.reason());
+        assertEquals(BigDecimal.ZERO, result.confidencePercentage());
+    }
+
+    @Test
+    void unavailableSecondTimeframeMakesPairWait() throws Exception {
+
+        var result = combineTimeframes(
+                "LONG_TERM",
+                timeframe("1H", "UP", "85.00"),
+                unavailable("1D")
+        );
+
+        assertFalse(result.directionAgreement());
+        assertEquals("WAIT", result.signal());
+        assertEquals("TIMEFRAME_DATA_UNAVAILABLE", result.reason());
+        assertEquals(BigDecimal.ZERO, result.confidencePercentage());
+    }
+
+    @Test
+    void unavailableShortTermDoesNotPreventLongTermBuy() throws Exception {
+
+        var shortTerm = combineTimeframes(
+                "SHORT_TERM",
+                unavailable("15M"),
+                timeframe("4H", "UP", "85.00")
+        );
+
+        var longTerm = combineTimeframes(
+                "LONG_TERM",
+                timeframe("1H", "UP", "80.00"),
+                timeframe("1D", "UP", "75.00")
+        );
+
+        assertEquals("WAIT", shortTerm.signal());
+        assertEquals("TIMEFRAME_DATA_UNAVAILABLE", shortTerm.reason());
+
+        assertTrue(longTerm.directionAgreement());
+        assertEquals("BUY", longTerm.signal());
+        assertEquals(new BigDecimal("75.00"), longTerm.confidencePercentage());
+    }
+
+    @Test
+    void unavailableShortTermDoesNotPreventLongTermSell() throws Exception {
+
+        var shortTerm = combineTimeframes(
+                "SHORT_TERM",
+                timeframe("15M", "DOWN", "80.00"),
+                unavailable("4H")
+        );
+
+        var longTerm = combineTimeframes(
+                "LONG_TERM",
+                timeframe("1H", "DOWN", "75.00"),
+                timeframe("1D", "DOWN", "85.00")
+        );
+
+        assertEquals("WAIT", shortTerm.signal());
+
+        assertTrue(longTerm.directionAgreement());
+        assertEquals("SELL", longTerm.signal());
+        assertEquals(new BigDecimal("75.00"), longTerm.confidencePercentage());
+    }
+
+    @Test
+    void unavailableOneHourDoesNotMakeOneDayAvailableForecast() throws Exception {
+
+        var result = combineTimeframes(
+                "LONG_TERM",
+                unavailable("1H"),
+                timeframe("1D", "UP", "85.00")
+        );
+
+        assertFalse(result.directionAgreement());
+        assertEquals("WAIT", result.signal());
+        assertEquals("TIMEFRAME_DATA_UNAVAILABLE", result.reason());
+    }
+
+    @Test
+    void unavailableOneDayDoesNotMakeOneHourAvailableForecast() throws Exception {
+
+        var result = combineTimeframes(
+                "LONG_TERM",
+                timeframe("1H", "DOWN", "85.00"),
+                unavailable("1D")
+        );
+
+        assertFalse(result.directionAgreement());
+        assertEquals("WAIT", result.signal());
+        assertEquals("TIMEFRAME_DATA_UNAVAILABLE", result.reason());
+    }
+
+    @Test
+    void failureInOneMarketContextDoesNotStopOtherTimeframeAttempts()
+            throws Exception {
+
+        doAnswer(invocation -> {
+
+            String timeframe = invocation.getArgument(1);
+
+            if ("15M".equals(timeframe)) {
+                throw new IllegalStateException(
+                        "Stale candle rejected."
+                );
+            }
+
+            return null;
+
+        }).when(marketTrendService).analyzeContext(
+                eq("XAU/USD"),
+                anyString()
+        );
+
+        var result = engine.analyze("XAU/USD");
+
+        assertNotNull(result);
+        assertNotNull(result.shortTerm());
+        assertNotNull(result.longTerm());
+
+        verify(marketTrendService, times(1))
+                .analyzeContext("XAU/USD", "15M");
+
+        verify(marketTrendService, times(1))
+                .analyzeContext("XAU/USD", "4H");
+
+        verify(marketTrendService, times(1))
+                .analyzeContext("XAU/USD", "1H");
+
+        verify(marketTrendService, times(1))
+                .analyzeContext("XAU/USD", "1D");
+
+        assertEquals(
+                "TIMEFRAME_DATA_UNAVAILABLE",
+                result.shortTerm().reason()
+        );
+
+        assertEquals(
+                "TIMEFRAME_DATA_UNAVAILABLE",
+                result.longTerm().reason()
+        );
     }
 }

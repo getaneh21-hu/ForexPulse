@@ -22,13 +22,16 @@ public class AnalysisController {
 
     /**
      * Detailed price-action analysis endpoint.
+     *
+     * Unavailable market data is returned explicitly as UNAVAILABLE.
+     * It is not converted into a neutral market result.
      */
     @GetMapping
     public ForexPulseForecastingEngine.TimeframeForecast analyze(
             @RequestParam String symbol,
             @RequestParam(defaultValue = "4H") String timeframe) {
 
-        return forecastingEngine.analyzeTimeframe(
+        return forecastingEngine.analyzeTimeframeSafely(
                 symbol,
                 normalizeTimeframe(timeframe)
         );
@@ -36,6 +39,7 @@ public class AnalysisController {
 
     /**
      * Compact multi-timeframe forecast.
+     *
      * SHORT_TERM = 15M + 4H
      * LONG_TERM  = 1H + 1D
      */
@@ -56,7 +60,8 @@ public class AnalysisController {
             );
         }
 
-        String normalized = timeframe.trim().toUpperCase(Locale.ROOT);
+        String normalized =
+                timeframe.trim().toUpperCase(Locale.ROOT);
 
         if (!normalized.equals("15M")
                 && !normalized.equals("1H")

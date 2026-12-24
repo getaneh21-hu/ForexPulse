@@ -11,6 +11,7 @@ import com.getaneh.forexpulse.repository.MarketPriceRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -65,10 +66,6 @@ public class MarketTrendService {
     private final MarketSessionService marketSessionService;
     private final Clock clock;
 
-    /*
-     * Spring uses this explicitly selected constructor.
-     * Production time is supplied by the system UTC clock.
-     */
     @Autowired
     public MarketTrendService(
             InstrumentRepository instrumentRepository,
@@ -83,9 +80,6 @@ public class MarketTrendService {
         );
     }
 
-    /*
-     * Package-private constructor for deterministic tests.
-     */
     MarketTrendService(
             InstrumentRepository instrumentRepository,
             MarketPriceRepository marketPriceRepository,
@@ -169,6 +163,10 @@ public class MarketTrendService {
         return validCandles.get(0).getCandleTime();
     }
 
+    @Transactional(
+            readOnly = true,
+            propagation = Propagation.REQUIRES_NEW
+    )
     public MarketAnalysisContext analyzeContext(
             String symbol,
             String timeframe) {
@@ -306,10 +304,6 @@ public class MarketTrendService {
         );
     }
 
-    /*
-     * Package-private so the test class can verify the exact
-     * freshness boundaries without needing database setup.
-     */
     void validateLatestCandleFreshness(
             MarketPrice candle,
             String timeframe,
@@ -395,7 +389,7 @@ public class MarketTrendService {
 
         if (!SUPPORTED_TIMEFRAMES.contains(normalized)) {
             throw new IllegalArgumentException(
-                    "Unsupported timeframe. Use 15M, 1H, 4H, or 1D."
+                    "Unsupported timeframe. Use 15M, 1H, 4H, and 1D."
             );
         }
 

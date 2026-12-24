@@ -1,6 +1,8 @@
 
 package com.getaneh.forexpulse.analysis;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -14,6 +16,9 @@ import java.util.Set;
 @Service
 @Transactional(readOnly = true)
 public class ForexPulseForecastingEngine {
+
+    private static final Logger log =
+            LoggerFactory.getLogger(ForexPulseForecastingEngine.class);
 
     private static final Set<String> SUPPORTED_TIMEFRAMES =
             Set.of("15M", "1H", "4H", "1D");
@@ -62,25 +67,21 @@ public class ForexPulseForecastingEngine {
         this.fakeoutDetectionService = fakeoutDetectionService;
     }
 
-    /**
-     * SHORT_TERM = 15M + 4H
-     * LONG_TERM  = 1H + 1D
-     */
     public MultiTimeframeForecast analyze(String symbol) {
 
         String normalizedSymbol = normalizeSymbol(symbol);
 
         TimeframeForecast fifteenMinute =
-                analyzeTimeframe(normalizedSymbol, "15M");
+                analyzeTimeframeSafely(normalizedSymbol, "15M");
 
         TimeframeForecast fourHour =
-                analyzeTimeframe(normalizedSymbol, "4H");
+                analyzeTimeframeSafely(normalizedSymbol, "4H");
 
         TimeframeForecast oneHour =
-                analyzeTimeframe(normalizedSymbol, "1H");
+                analyzeTimeframeSafely(normalizedSymbol, "1H");
 
         TimeframeForecast oneDay =
-                analyzeTimeframe(normalizedSymbol, "1D");
+                analyzeTimeframeSafely(normalizedSymbol, "1D");
 
         ForecastPair shortTerm = combine(
                 "SHORT_TERM",
@@ -103,15 +104,67 @@ public class ForexPulseForecastingEngine {
     }
 
     /**
-     * Performs one complete analysis per timeframe.
+     * Analyzes one timeframe independently.
      *
-     * Pullback is informational only.
-     * MarketTrend direction is informational only.
-     *
-     * Independent decision evidence:
-     * 1. Confirmed support/resistance flip.
-     * 2. Confirmed support/resistance structural shift.
-     * 3. Confirmed candle-history fakeout.
+     * Expected market-data availability failures become UNAVAILABLE.
+     * Exceptions from strategy detectors are not swallowed.
+     */
+    public TimeframeForecast analyzeTimeframeSafely(
+            String symbol,
+            String timeframe) {
+
+        String normalizedSymbol = normalizeSymbol(symbol);
+        String normalizedTimeframe = normalizeTimeframe(timeframe);
+
+        MarketTrendService.MarketAnalysisContext context;
+
+        try {
+            context = marketTrendService.analyzeContext(
+                    normalizedSymbol,
+                    normalizedTimeframe
+            );
+
+        } catch (IllegalArgumentException | IllegalStateException exception) {
+
+            log.warn(
+                    "Market data unavailable for symbol={} timeframe={}: {}",
+                    normalizedSymbol,
+                    normalizedTimeframe,
+                    exception.getMessage()
+            );
+
+            return unavailableTimeframe(
+                    normalizedSymbol,
+                    normalizedTimeframe,
+                    "TIMEFRAME_MARKET_DATA_UNAVAILABLE"
+            );
+        }
+
+        if (context == null || context.trend() == null) {
+
+            log.warn(
+                    "Market analysis context unavailable for symbol={} timeframe={}.",
+                    normalizedSymbol,
+                    normalizedTimeframe
+            );
+
+            return unavailableTimeframe(
+                    normalizedSymbol,
+                    normalizedTimeframe,
+                    "TIMEFRAME_MARKET_ANALYSIS_UNAVAILABLE"
+            );
+        }
+
+        return analyzeTimeframeWithContext(
+                normalizedSymbol,
+                normalizedTimeframe,
+                context
+        );
+    }
+
+    /**
+     * Direct analysis method retained for callers that require
+     * an exception when market data is unavailable.
      */
     public TimeframeForecast analyzeTimeframe(
             String symbol,
@@ -132,6 +185,18 @@ public class ForexPulseForecastingEngine {
                             + normalizedSymbol + " " + normalizedTimeframe
             );
         }
+
+        return analyzeTimeframeWithContext(
+                normalizedSymbol,
+                normalizedTimeframe,
+                context
+        );
+    }
+
+    private TimeframeForecast analyzeTimeframeWithContext(
+            String normalizedSymbol,
+            String normalizedTimeframe,
+            MarketTrendService.MarketAnalysisContext context) {
 
         MarketTrendService.TrendResult trend = context.trend();
 
@@ -189,6 +254,38 @@ public class ForexPulseForecastingEngine {
                 shift,
                 fakeout,
                 strategy2Decision,
+                OffsetDateTime.now()
+        );
+    }
+
+    private TimeframeForecast unavailableTimeframe(
+            String symbol,
+            String timeframe,
+            String reason) {
+
+        Strategy2Decision unavailableDecision =
+                new Strategy2Decision(
+                        "UNAVAILABLE",
+                        "UNAVAILABLE",
+                        false,
+                        List.of(),
+                        reason,
+                        BigDecimal.ZERO,
+                        List.of()
+                );
+
+        return new TimeframeForecast(
+                symbol,
+                timeframe,
+                "UNAVAILABLE",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                unavailableDecision,
                 OffsetDateTime.now()
         );
     }
@@ -452,32 +549,27 @@ public class ForexPulseForecastingEngine {
         return normalized;
     }
 
-    /**
-     * Combines two independently evaluated timeframes.
-     *
-     * Both directions must agree.
-     * Combined confidence must be at least 70%.
-     * UP produces BUY.
-     * DOWN produces SELL.
-     * Otherwise WAIT.
-     *
-     * Probability remains null until statistically validated.
-     */
     private ForecastPair combine(
             String strategy,
             TimeframeForecast first,
             TimeframeForecast second) {
 
+        boolean firstAvailable =
+                first != null && first.available();
+
+        boolean secondAvailable =
+                second != null && second.available();
+
         boolean agreement =
-                first != null
-                && second != null
-                && first.predictedDirection() != null
-                && second.predictedDirection() != null
-                && first.predictedDirection().equals(
-                        second.predictedDirection()
-                )
-                && !"NEUTRAL".equals(first.predictedDirection())
-                && !"MIXED".equals(first.predictedDirection());
+                firstAvailable
+                        && secondAvailable
+                        && first.predictedDirection() != null
+                        && second.predictedDirection() != null
+                        && first.predictedDirection().equals(
+                                second.predictedDirection()
+                        )
+                        && !"NEUTRAL".equals(first.predictedDirection())
+                        && !"MIXED".equals(first.predictedDirection());
 
         String direction = agreement
                 ? first.predictedDirection()
@@ -492,28 +584,31 @@ public class ForexPulseForecastingEngine {
                 : BigDecimal.ZERO;
 
         String signal = "WAIT";
+        String reason;
 
-        if (agreement
-                && combinedConfidence.compareTo(
-                        MINIMUM_PAIRED_CONFIDENCE) >= 0) {
+        if (!firstAvailable || !secondAvailable) {
+
+            reason = "TIMEFRAME_DATA_UNAVAILABLE";
+
+        } else if (!agreement) {
+
+            reason =
+                    "STRATEGY_2_TIMEFRAME_DIRECTIONS_DO_NOT_AGREE";
+
+        } else if (combinedConfidence.compareTo(
+                MINIMUM_PAIRED_CONFIDENCE) < 0) {
+
+            reason =
+                    "STRATEGY_2_DIRECTIONS_AGREE_BUT_CONFIDENCE_BELOW_70";
+
+        } else {
 
             if ("UP".equals(direction)) {
                 signal = "BUY";
             } else if ("DOWN".equals(direction)) {
                 signal = "SELL";
             }
-        }
 
-        String reason;
-
-        if (!agreement) {
-            reason =
-                    "STRATEGY_2_TIMEFRAME_DIRECTIONS_DO_NOT_AGREE";
-        } else if (combinedConfidence.compareTo(
-                MINIMUM_PAIRED_CONFIDENCE) < 0) {
-            reason =
-                    "STRATEGY_2_DIRECTIONS_AGREE_BUT_CONFIDENCE_BELOW_70";
-        } else {
             reason =
                     "STRATEGY_2_CONFIRMED_DIRECTION_AND_CONFIDENCE";
         }
@@ -549,7 +644,6 @@ public class ForexPulseForecastingEngine {
             List<ContributingStrategy> contributingStrategies
     ) {
 
-        // Compatibility constructor for existing callers.
         public Strategy2Decision(
                 String status,
                 String direction,
@@ -585,6 +679,10 @@ public class ForexPulseForecastingEngine {
             OffsetDateTime generatedAt
     ) {
 
+        public boolean available() {
+            return !"UNAVAILABLE".equals(predictedDirection);
+        }
+
         public BigDecimal confidencePercentage() {
             return strategy2Decision == null
                     ? BigDecimal.ZERO
@@ -614,7 +712,9 @@ public class ForexPulseForecastingEngine {
 
             if (!directionAgreement
                     || firstTimeframe == null
-                    || secondTimeframe == null) {
+                    || secondTimeframe == null
+                    || !firstTimeframe.available()
+                    || !secondTimeframe.available()) {
 
                 return BigDecimal.ZERO;
             }
